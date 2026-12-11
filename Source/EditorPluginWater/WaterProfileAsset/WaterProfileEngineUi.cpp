@@ -592,7 +592,7 @@ void plWaterPresetPanel::DrawRows()
       plHybridArray<plVec2, 80> wave;
       for (plUInt32 x = 0; x <= 72; x += 2)
         wave.PushBack(plVec2(icon.x + x, icon.y + icon.height * 0.45f + plMath::Sin(plAngle::MakeFromRadian(x * fFrequency)) * fAmplitude));
-      m_Writer.Polyline(wave, plColorGammaUB(220, 244, 248, 180), 1.5f);
+      m_Writer.Polyline(plUiPoints(wave), plColorGammaUB(220, 244, 248, 180), 1.5f);
       m_Writer.RectOutline(icon, plEditorUi::Line(), 1.0f, 4.0f);
 
       m_Writer.Text(plRectFloat(88, y + 8, list.width - 96, 18), row.m_sName, Foreground(), FontSize);
@@ -604,7 +604,7 @@ void plWaterPresetPanel::DrawRows()
   if (m_Lines.GetCount() <= 1)
     m_Writer.Text(plRectFloat(12, y, list.width - 20, 22), "No preset matches", Dim(), FontSize - 1);
 
-  m_Writer.Publish(GetSurface()->GetBlackboard(), plMakeHashedString("Water.PresetsDraw"));
+  plUiPublishDrawList(GetSurface()->GetBlackboard(), plMakeHashedString("Water.PresetsDraw"), m_Writer);
 }
 
 void plWaterPresetPanel::OnPointer(const plEditorUiPointerEvent& e)
@@ -1143,7 +1143,7 @@ void plWaterSchematicView::DrawWave(const plRectFloat& rect, float fHorizon, flo
     points.PushBack(plVec2(static_cast<float>(x), fHorizon + fYOffset + (fFundamental + fCrest) * fAmplitude * fAmplitudeScale * fEnvelope));
   }
 
-  m_Writer.Polyline(points, color, fWidth);
+  m_Writer.Polyline(plUiPoints(points), color, fWidth);
 }
 
 void plWaterSchematicView::Draw()
@@ -1196,7 +1196,7 @@ void plWaterSchematicView::Draw()
         const plAngle a = plAngle::MakeFromRadian(i / 64.0f * 2.0f * plMath::Pi<float>());
         ellipse.PushBack(center + plVec2(plMath::Cos(a) * radius.x, plMath::Sin(a) * radius.y));
       }
-      m_Writer.Polyline(ellipse, plColorGammaUB(94, 86, 60), 6.0f);
+      m_Writer.Polyline(plUiPoints(ellipse), plColorGammaUB(94, 86, 60), 6.0f);
     }
 
     if (m_bShowDirection)
@@ -1231,7 +1231,7 @@ void plWaterSchematicView::Draw()
   m_Writer.Rect(plRectFloat(8, 8, fTextWidth, 18), plColorGammaUB(10, 10, 11, 191));
   m_Writer.Text(plRectFloat(14, 8, fTextWidth - 6, 18), line, plColorGammaUB(236, 236, 239), MinFontSize + 1, plUiTextHAlign::Left, plUiTextVAlign::Center, true);
 
-  m_Writer.Publish(GetSurface()->GetBlackboard(), plMakeHashedString("Water.SchematicDraw"));
+  plUiPublishDrawList(GetSurface()->GetBlackboard(), plMakeHashedString("Water.SchematicDraw"), m_Writer);
 }
 
 //////////////////////////////////////////////////////////////////////////
@@ -1454,7 +1454,7 @@ void plWaterPreviewStatus::DrawRamp()
     m_Writer.Text(plRectFloat(x + 3, 6, 40, 16), label, plColorGammaUB(255, 255, 255, 217), MinFontSize, plUiTextHAlign::Left, plUiTextVAlign::Center, true);
   }
 
-  m_Writer.Publish(GetSurface()->GetBlackboard(), plMakeHashedString("Water.RampDraw"));
+  plUiPublishDrawList(GetSurface()->GetBlackboard(), plMakeHashedString("Water.RampDraw"), m_Writer);
 }
 
 plString plWaterPreviewStatus::GetToolTipAt(const plVec2& vLogical) const
@@ -1753,7 +1753,7 @@ void plWaterDiagnostics::DrawValidation()
     y += RowHeight;
   }
 
-  m_Writer.Publish(GetSurface()->GetBlackboard(), plMakeHashedString("Water.DiagnosticsDraw"));
+  plUiPublishDrawList(GetSurface()->GetBlackboard(), plMakeHashedString("Water.DiagnosticsDraw"), m_Writer);
 }
 
 void plWaterDiagnostics::DrawSpectrum()
@@ -1768,7 +1768,7 @@ void plWaterDiagnostics::DrawSpectrum()
   const plRectFloat graph(52, 22, body.width - 70, body.height - 56);
   if (graph.width < 60 || graph.height < 40)
   {
-    m_Writer.Publish(GetSurface()->GetBlackboard(), plMakeHashedString("Water.DiagnosticsDraw"));
+    plUiPublishDrawList(GetSurface()->GetBlackboard(), plMakeHashedString("Water.DiagnosticsDraw"), m_Writer);
     return;
   }
 
@@ -1847,7 +1847,7 @@ void plWaterDiagnostics::DrawSpectrum()
     {
       const plColorGammaUB warning = Warning();
       const plVec2 corners[] = {bandRect.GetTopLeft(), plVec2(bandRect.Right(), bandRect.y), plVec2(bandRect.Right(), bandRect.Bottom()), plVec2(bandRect.x, bandRect.Bottom()), bandRect.GetTopLeft()};
-      m_Writer.Polyline(corners, warning, 1.0f, 4.0f, 3.0f);
+      m_Writer.Polyline(plUiPoints(corners), warning, 1.0f, 4.0f, 3.0f);
       text.SetFormat("cascade {} \xC2\xB7 {} \xE2\x80\x93 {} m \xE2\x80\x94 culled by {} tier", i, plArgF(band.x, 2), plArgF(band.y, 1), m_Spectrum.m_sTierName);
       m_Writer.Text(plRectFloat(bandRect.x + 6, bandRect.y, plMath::Max(graph.Right() - bandRect.x, 60.0f), fBandHeight), text, warning, MinFontSize, plUiTextHAlign::Left, plUiTextVAlign::Center, true);
     }
@@ -1863,7 +1863,7 @@ void plWaterDiagnostics::DrawSpectrum()
   if (m_Spectrum.m_CascadeBands.IsEmpty())
     m_Writer.Text(graph, "No GPU cascades authored \xE2\x80\x94 CPU analytic waves only.", Muted(), FontSize - 1, plUiTextHAlign::Center);
 
-  m_Writer.Publish(GetSurface()->GetBlackboard(), plMakeHashedString("Water.DiagnosticsDraw"));
+  plUiPublishDrawList(GetSurface()->GetBlackboard(), plMakeHashedString("Water.DiagnosticsDraw"), m_Writer);
 }
 
 plInt32 plWaterDiagnostics::BandAt(const plVec2& vPos) const
