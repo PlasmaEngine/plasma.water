@@ -108,7 +108,7 @@ PL_END_COMPONENT_TYPE;
 // clang-format on
 
 plWaterInteractorComponentManager::plWaterInteractorComponentManager(plWorld* pWorld)
-  : plComponentManager<plWaterInteractorComponent, plBlockStorageType::Compact>(pWorld)
+  : plComponentManager<plWaterInteractorComponent>(pWorld)
 {
 }
 

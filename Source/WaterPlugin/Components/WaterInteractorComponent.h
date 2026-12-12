@@ -45,10 +45,10 @@ struct PL_WATER_DLL plMsgWaterExit : public plEventMessage
   plVec3 m_vFlow = plVec3::MakeZero();
 };
 
-class PL_WATER_DLL plWaterInteractorComponentManager : public plComponentManager<class plWaterInteractorComponent, plBlockStorageType::Compact>
+class PL_WATER_DLL plWaterInteractorComponentManager : public plComponentManager<class plWaterInteractorComponent>
 {
 public:
-  using SUPER = plComponentManager<plWaterInteractorComponent, plBlockStorageType::Compact>;
+  using SUPER = plComponentManager<plWaterInteractorComponent>;
 
   plWaterInteractorComponentManager(plWorld* pWorld);
   virtual void Initialize() override;

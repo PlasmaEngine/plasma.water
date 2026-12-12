@@ -17,7 +17,7 @@ class plMeshResourceDescriptor;
 using plMeshResourceHandle = plTypedResourceHandle<class plMeshResource>;
 using plMaterialResourceHandle = plTypedResourceHandle<class plMaterialResource>;
 
-class PL_WATER_DLL plOceanComponentManager : public plComponentManager<plOceanComponent, plBlockStorageType::Compact>
+class PL_WATER_DLL plOceanComponentManager : public plComponentManager<plOceanComponent>
 {
 public:
   plOceanComponentManager(plWorld* pWorld);

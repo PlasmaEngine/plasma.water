@@ -11,7 +11,7 @@ struct plMsgExtractRenderData;
 struct plMsgTransformChanged;
 struct plWaterBodyDescriptor;
 
-using plWaterBodyComponentManager = plComponentManager<class plWaterBodyComponent, plBlockStorageType::Compact>;
+using plWaterBodyComponentManager = plComponentManager<class plWaterBodyComponent>;
 
 /// \brief Unified authored water body for oceans, spline rivers and closed spline lakes.
 class PL_WATER_DLL plWaterBodyComponent : public plRenderComponent

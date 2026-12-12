@@ -4,7 +4,7 @@
 #include <Core/World/World.h>
 #include <WaterPlugin/WaterPluginDLL.h>
 
-using plWaterExclusionVolumeComponentManager = plComponentManager<class plWaterExclusionVolumeComponent, plBlockStorageType::Compact>;
+using plWaterExclusionVolumeComponentManager = plComponentManager<class plWaterExclusionVolumeComponent>;
 
 struct plMsgParentChanged;
 struct plMsgTransformChanged;

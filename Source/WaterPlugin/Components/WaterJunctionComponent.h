@@ -5,7 +5,7 @@
 #include <GameEngine/Interfaces/WaterWorldModule.h>
 #include <WaterPlugin/WaterPluginDLL.h>
 
-using plWaterJunctionComponentManager = plComponentManager<class plWaterJunctionComponent, plBlockStorageType::Compact>;
+using plWaterJunctionComponentManager = plComponentManager<class plWaterJunctionComponent>;
 
 struct plMsgTransformChanged;
 

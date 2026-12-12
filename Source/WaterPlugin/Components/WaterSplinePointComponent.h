@@ -10,7 +10,7 @@ struct PL_WATER_DLL plMsgWaterSplineChanged : public plEventMessage
   PL_DECLARE_MESSAGE_TYPE(plMsgWaterSplineChanged, plEventMessage);
 };
 
-using plWaterSplinePointComponentManager = plComponentManager<class plWaterSplinePointComponent, plBlockStorageType::Compact>;
+using plWaterSplinePointComponentManager = plComponentManager<class plWaterSplinePointComponent>;
 
 /// \brief Child control point consumed by a river or lake plWaterBodyComponent.
 class PL_WATER_DLL plWaterSplinePointComponent : public plComponent

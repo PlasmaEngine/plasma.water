@@ -488,7 +488,7 @@ plUInt32 plOceanComponent::GetLodLevelForDistance(float fDistance) const
 //////////////////////////////////////////////////////////////////////////
 
 plOceanComponentManager::plOceanComponentManager(plWorld* pWorld)
-  : plComponentManager<ComponentType, plBlockStorageType::Compact>(pWorld)
+  : plComponentManager<ComponentType>(pWorld)
 {
 }
 
