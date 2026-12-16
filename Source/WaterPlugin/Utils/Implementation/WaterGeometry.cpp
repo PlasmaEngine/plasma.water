@@ -3,6 +3,8 @@
 #include <WaterPlugin/Utils/WaterGeometry.h>
 
 #include <Foundation/Containers/HashTable.h>
+// plVec3::GetAsVec2() is defined inline in Vec4_inl.h, which Vec3.h does not include
+#include <Foundation/Math/Vec4.h>
 
 namespace
 {
