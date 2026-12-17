@@ -238,23 +238,13 @@ plWaterRenderingTestApplication::plWaterRenderingTestApplication()
 {
 }
 
-static plString s_sSdkBinaryDirectory;
 static plString s_sPackagePluginDirectory;
 static plString s_sPackageAssetsDirectory;
 
-void plWaterTestApplication::SetPackageDirectories(plStringView sSdkBinaryDirectory, plStringView sPluginDirectory, plStringView sAssetsDirectory)
+void plWaterTestApplication::SetPackageDirectories(plStringView sPluginDirectory, plStringView sAssetsDirectory)
 {
-  s_sSdkBinaryDirectory = sSdkBinaryDirectory;
   s_sPackagePluginDirectory = sPluginDirectory;
   s_sPackageAssetsDirectory = sAssetsDirectory;
-}
-
-void plWaterTestApplication::Init_LoadRequiredPlugins()
-{
-  // The renderer and shader compiler load before project plugin search roots are registered.
-  if (!s_sSdkBinaryDirectory.IsEmpty())
-    plPlugin::AddPluginSearchRoot(s_sSdkBinaryDirectory);
-  plGameEngineTestApplication::Init_LoadRequiredPlugins();
 }
 
 void plWaterTestApplication::Init_AddPluginSearchRoots()

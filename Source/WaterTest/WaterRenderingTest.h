@@ -27,7 +27,7 @@ public:
   /// package, away from the engine's plugins (the renderer, for one), and is not installed anywhere. So it tells
   /// the application what an installation would have set up: plugin search roots, and Assets mounted as the data
   /// directory "plasma.water".
-  static void SetPackageDirectories(plStringView sSdkBinaryDirectory, plStringView sPluginDirectory, plStringView sAssetsDirectory);
+  static void SetPackageDirectories(plStringView sPluginDirectory, plStringView sAssetsDirectory);
 
 protected:
   virtual void Init_LoadRequiredPlugins() override;
