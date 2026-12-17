@@ -11,6 +11,8 @@ class plWaterRenderingTestGameState : public plGameEngineTestGameState
   PL_ADD_DYNAMIC_REFLECTION(plWaterRenderingTestGameState, plGameEngineTestGameState);
 
 public:
+  void ProcessInput() override;
+  bool m_bTiming = false;
   void SetRenderPipeline(const plRenderPipelineResourceHandle& hPipeline);
   bool SetViewRenderMode(plViewRenderMode::Enum mode);
 };
@@ -28,6 +30,7 @@ public:
   static void SetPackageDirectories(plStringView sSdkBinaryDirectory, plStringView sPluginDirectory, plStringView sAssetsDirectory);
 
 protected:
+  virtual void Init_LoadRequiredPlugins() override;
   virtual void Init_AddPluginSearchRoots() override;
   virtual void Init_FileSystem_ConfigureDataDirs() override;
 };
@@ -41,6 +44,11 @@ public:
   {
     AboveWater,
     Underwater,
+    UnderwaterDistance,
+    UnderwaterHighSun,
+    UnderwaterLowSun,
+    UnderwaterLimit,
+    UnderwaterParallel,
     FlatLitWater, ///< Flat surface (amplitude 0, no spectrum) with a sun, so interaction ripples are the ONLY moving detail.
     TransmittedCaustics,
     ReflectedCaustics,
@@ -77,6 +85,7 @@ protected:
 
 private:
   plRenderPipelineResourceHandle m_hRenderPipeline;
+  plRenderPipelineResourceHandle m_hTransmissionPipeline;
   plGameObjectHandle m_hWaterObject;
   plGameObjectHandle m_hRiverObject;
   plGameObjectHandle m_hJunctionObject;
@@ -97,6 +106,11 @@ protected:
   {
     NoLightAboveWater,
     NoLightUnderwater,
+    UnderwaterDistance,
+    UnderwaterHighSun,
+    UnderwaterLowSun,
+    UnderwaterLimit,
+    UnderwaterParallel,
     InteractionDisplacement,
     TransmittedCaustics,
     ReflectedCaustics,
@@ -119,6 +133,7 @@ private:
 
   plWaterRenderingTestApplication* m_pOwnApplication = nullptr;
   plInt32 m_iFrame = -1;
+  bool m_bPreviousGpuStats = false;
   plImage m_BaselineImage;
   plImage m_DecayedImage;
   float m_fFirstWakeChangedFraction = 0.0f;

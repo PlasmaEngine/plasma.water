@@ -159,7 +159,7 @@ plStatus plWaterUnderwaterPass::AddRenderPasses(const plViewData& viewData, cons
     constants->WaterMainLightColor = lightColor;
     constants->WaterCameraParams = plVec4(fCameraDepth, fMaxDistance, bUnderwater ? 1.0f : 0.0f, bHasExitDepth ? 1.0f : 0.0f);
     constants->WaterEffectParams = plVec4(fDistortionStrength, quality.m_bUseUnderwaterCaustics ? fCausticIntensity : 0.0f, quality.m_bUseUnderwaterLightShafts ? fLightShaftIntensity : 0.0f, fSimulationTime);
-    constants->WaterProfileParams = plVec4(fScatteringIntensity, fHaze, fMeniscus, 0.0f);
+    constants->WaterProfileParams = plVec4(fScatteringIntensity, fHaze, fMeniscus, bHasExtractedWaterData ? pFrameData->m_fSharedExtinctionWeight : 0.0f);
     constants->WaterUnderwaterParams = plVec4U32(static_cast<plUInt32>(quality.m_Tier), plMath::Max(inputDesc.m_uiArraySize, 1u), pFrameData != nullptr ? pFrameData->m_uiActiveBodyId : 0u, 0u);
 
     plBindGroupBuilder& bindGroup = renderViewContext.m_pRenderContext->GetBindGroup();

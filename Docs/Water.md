@@ -2,6 +2,21 @@
 
 For people who place water in a scene. What the code does is in the source and in the Readme.
 
+## Matching surface and underwater light
+
+Underwater transmission follows the distance along each camera ray, up to the nearest wall, water exit or distance limit.
+At wide camera angles this can make the edges of the image darker than before.
+
+Turn on **Shared Extinction** in the profile's Underwater group to use Absorption plus Underwater Fog Density
+for surface transmission as well. With this option, sunlight entering the water also fades on its way to each
+scattering point. A low sun travels farther through water than an overhead sun. The approximation assumes a locally
+horizontal surface and a directional light. Without that light, the direct scattering contribution is zero.
+Haze and shafts remain separate controls. Leave the option off to keep the shallow-colour and refraction-depth
+fit at the surface and the original underwater scattering response. Profiles saved before version 6 load with it off.
+
+For inspection, set `Water.Debug.JunctionPatches` to 19 for screen-space reflection validity, 20 for perceptual
+roughness or 21 for the resolved environment reflection. Set it back to 0 for the normal view.
+
 ## Getting water on screen
 
 1. Install the package. Nothing else is needed for the render pipeline: the engine adds the water passes to every

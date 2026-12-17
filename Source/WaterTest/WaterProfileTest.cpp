@@ -68,7 +68,8 @@ namespace
     {"FoamBreakupScale", SurfaceShading, "plWaterRenderData -> WaterSurfaceModern"},
     {"RippleMaxAmplitude", SurfaceShading, "plWaterRenderData -> WaterRenderer SurfaceParams.y -> WaterSurfaceModern interaction clamp"},
 
-    {"UnderwaterFogDensity", UnderwaterComposition, "plWaterFrameDataExtractor -> plWaterUnderwaterPass"},
+    {"SharedExtinction", SurfaceShading | UnderwaterComposition, "GetSurfaceExtinction / plWaterFrameDataExtractor"},
+    {"UnderwaterFogDensity", SurfaceShading | UnderwaterComposition, "GetSurfaceExtinction / plWaterFrameDataExtractor"},
     {"UnderwaterScattering", UnderwaterComposition, "plWaterFrameDataExtractor -> plWaterUnderwaterPass"},
     {"UnderwaterHaze", UnderwaterComposition, "plWaterFrameDataExtractor -> plWaterUnderwaterPass"},
     {"UnderwaterDistortion", UnderwaterComposition, "plWaterFrameDataExtractor -> plWaterUnderwaterPass"},
@@ -143,6 +144,7 @@ namespace
     profile.m_fFoamBreakupScale = 0.22f;
 
     profile.m_fUnderwaterFogDensity = 0.08f;
+    profile.m_bSharedExtinction = true;
     profile.m_fUnderwaterScattering = 0.7f;
     profile.m_fUnderwaterHaze = 0.3f;
     profile.m_fUnderwaterDistortion = 0.2f;
@@ -289,7 +291,7 @@ namespace
   bool IsVisiblePropertyWithoutClamp(plStringView sName)
   {
     return sName == "ShallowColor" || sName == "DeepColor" || sName == "SpectrumMode" || sName == "WaveSeed" || sName == "WindDirection" ||
-           sName == "EnableLakeSpectrum" || sName == "FoamColor" || sName == "NormalTexture" || sName == "FoamTexture";
+           sName == "EnableLakeSpectrum" || sName == "SharedExtinction" || sName == "FoamColor" || sName == "NormalTexture" || sName == "FoamTexture";
   }
 
   bool IsPropertyWithPhysicalUnit(plStringView sName)
@@ -342,7 +344,7 @@ PL_CREATE_SIMPLE_TEST(Water, Profile)
   PL_TEST_BLOCK(plTestBlock::Enabled, "Reflected authoring contract")
   {
     const plRTTI* pRtti = plGetStaticRTTI<plWaterProfileResourceDescriptor>();
-    PL_TEST_INT(pRtti->GetTypeVersion(), 6);
+    PL_TEST_INT(pRtti->GetTypeVersion(), 7);
 
     const plWaterProfileResourceDescriptor defaults;
     PL_TEST_STRING(defaults.m_sSurfaceMaterial, "");
@@ -389,7 +391,7 @@ PL_CREATE_SIMPLE_TEST(Water, Profile)
     PL_TEST_INT(uiHiddenPropertyCount, 5);
   }
 
-  PL_TEST_BLOCK(plTestBlock::Enabled, "Version 5 round-trip preserves visible and hidden slots")
+  PL_TEST_BLOCK(plTestBlock::Enabled, "Version 6 round-trip preserves visible and hidden slots")
   {
     plWaterProfileResourceDescriptor source;
     FillDistinctProfile(source);
@@ -402,6 +404,16 @@ PL_CREATE_SIMPLE_TEST(Water, Profile)
     plWaterProfileResourceDescriptor roundTripped;
     roundTripped.Load(reader);
     TestProfilesEqual(source, roundTripped);
+    PL_TEST_BOOL(roundTripped.m_bSharedExtinction);
+    const plVec3 extinction = roundTripped.GetSurfaceExtinction();
+    PL_TEST_VEC3(extinction, source.m_vAbsorption + plVec3(source.m_fUnderwaterFogDensity), 0.00001f);
+    for (plUInt8 version = 1; version <= 5; ++version)
+    {
+      const auto legacy = LoadProfileVersion(source, version);
+      PL_TEST_BOOL(!legacy.m_bSharedExtinction);
+      PL_TEST_FLOAT(plMath::Exp(-legacy.GetSurfaceExtinction().x * legacy.m_fRefractionDepth),
+        plMath::Clamp(legacy.m_ShallowColor.r, 0.02f, 0.98f), 0.00001f);
+    }
   }
 
   PL_TEST_BLOCK(plTestBlock::Enabled, "Version 1 migration")

@@ -715,7 +715,8 @@ float main(PS_IN input) : SV_Target0
   if (volumeFilter.w == 0u || volumeFilter.z != volumeFilter.x)
     discard;
   RejectJunctionOverlap(input.BaseWorldXY);
-  return LinearizeZBufferDepth(input.Position.z);
+  return GetCameraToScreenMatrix()._44 == 0.0 ? LinearizeZBufferDepth(input.Position.z)
+                                             : ScreenCoordToViewSpace(float2(0.5, 0.5), input.Position.z).z;
 }
 
 #elif WATER_RENDER_PASS == WATER_RENDER_PASS_CAUSTIC_FIELD
@@ -960,10 +961,7 @@ float4 main(PS_IN input) : SV_Target0
   // water at once, and the underwater composite has already applied what lies between the camera and the surface.
   const float waterPathLength = waterDepth / max(abs(refractionDirection.z), 0.5);
 
-  // One optical model. The profile gives an extinction per metre for each colour and the colour of deep water; what
-  // is seen through the surface is the bed, dimmed by the water above it, plus the water's own colour for as much of
-  // the path as is water. Extinction is fitted to Shallow Color: white sand under Refraction Depth metres of water
-  // looks like it. See plWaterFillGpuProfile.
+  // The profile supplies extinction per metre, either shared with the submerged pass or fitted to Shallow Color.
   const float3 transmittance = exp(-max(absorptionAndRoughness.xyz, 0.0) * waterPathLength);
   const float3 refractedSceneColor = sceneColor * transmittance;
 
@@ -1172,7 +1170,13 @@ float4 main(PS_IN input) : SV_Target0
         const float sunShadow = EvaluateWaterSunShadow(input.WorldPosition, float3(0.0, 0.0, 1.0), input.Position.xyw, coverage);
         return float4(debugMode == 16u ? sunShadow.xxx : coverage, 1.0);
       }
-      return float4(PreExpose(engineLighting.specularLight), 1.0); // 18+: the engine's direct specular
+      if (debugMode == 19u)
+        return float4(ssrValidity.xxx, 1.0);
+      if (debugMode == 20u)
+        return float4(perceptualRoughness.xxx, 1.0);
+      if (debugMode == 21u)
+        return float4(PreExpose(resolvedEnvironmentReflection), 1.0);
+      return float4(PreExpose(engineLighting.specularLight), 1.0); // 18: the engine's direct specular
     }
   }
 #endif
