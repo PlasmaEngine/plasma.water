@@ -90,6 +90,7 @@ void plWaterFrameDataExtractor::PostSortAndBatch(const plView& view, const plDyn
           pFrameData->m_vScattering = snapshot.m_Profile.m_vScattering;
           pFrameData->m_fMaxUnderwaterDistance = plMath::Max(snapshot.m_Descriptor.m_fDefaultDepth, 1.0f);
           pFrameData->m_fUnderwaterFogDensity = snapshot.m_Profile.m_fUnderwaterFogDensity;
+          pFrameData->m_fSharedExtinctionWeight = snapshot.m_Profile.m_bSharedExtinction ? 1.0f : 0.0f;
           pFrameData->m_fUnderwaterScattering = snapshot.m_Profile.m_fUnderwaterScattering;
           pFrameData->m_fUnderwaterHaze = snapshot.m_Profile.m_fUnderwaterHaze;
           pFrameData->m_fUnderwaterDistortion = snapshot.m_Profile.m_fUnderwaterDistortion;
@@ -170,6 +171,8 @@ void plWaterFrameDataExtractor::PostSortAndBatch(const plView& view, const plDyn
               plMath::Max(secondarySnapshot.m_Descriptor.m_fDefaultDepth, 1.0f), fBlend);
             pFrameData->m_fUnderwaterFogDensity = plMath::Lerp(
               pFrameData->m_fUnderwaterFogDensity, secondarySnapshot.m_Profile.m_fUnderwaterFogDensity, fBlend);
+            pFrameData->m_fSharedExtinctionWeight = plMath::Lerp(
+              pFrameData->m_fSharedExtinctionWeight, secondarySnapshot.m_Profile.m_bSharedExtinction ? 1.0f : 0.0f, fBlend);
             pFrameData->m_fUnderwaterScattering = plMath::Lerp(
               pFrameData->m_fUnderwaterScattering, secondarySnapshot.m_Profile.m_fUnderwaterScattering, fBlend);
             pFrameData->m_fUnderwaterHaze = plMath::Lerp(pFrameData->m_fUnderwaterHaze, secondarySnapshot.m_Profile.m_fUnderwaterHaze, fBlend);

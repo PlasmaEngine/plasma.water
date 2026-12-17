@@ -133,7 +133,7 @@ PL_END_DYNAMIC_REFLECTED_TYPE;
 PL_BEGIN_DYNAMIC_REFLECTED_TYPE(plWaterWindDirectionWidgetAttribute, 1, plRTTIDefaultAllocator<plWaterWindDirectionWidgetAttribute>)
 PL_END_DYNAMIC_REFLECTED_TYPE;
 
-PL_BEGIN_STATIC_REFLECTED_TYPE(plWaterProfileResourceDescriptor, plNoBase, 6, plRTTIDefaultAllocator<plWaterProfileResourceDescriptor>)
+PL_BEGIN_STATIC_REFLECTED_TYPE(plWaterProfileResourceDescriptor, plNoBase, 7, plRTTIDefaultAllocator<plWaterProfileResourceDescriptor>)
 {
   PL_BEGIN_PROPERTIES
   {
@@ -182,6 +182,7 @@ PL_BEGIN_STATIC_REFLECTED_TYPE(plWaterProfileResourceDescriptor, plNoBase, 6, pl
     PL_MEMBER_PROPERTY("FoamRoughness", m_fFoamRoughness)->AddAttributes(new plGroupAttribute("Foam & Shoreline", 4.0f), new plDefaultValueAttribute(0.72f), new plClampValueAttribute(WaterProfileLimits::FoamRoughnessMin, 1.0f)),
     PL_MEMBER_PROPERTY("FoamBreakupScale", m_fFoamBreakupScale)->AddAttributes(new plGroupAttribute("Foam & Shoreline", 4.0f), new plDefaultValueAttribute(0.18f), new plClampValueAttribute(WaterProfileLimits::FoamBreakupScaleMin, WaterProfileLimits::FoamBreakupScaleMax), new plSuffixAttribute(" 1/m")),
 
+    PL_MEMBER_PROPERTY("SharedExtinction", m_bSharedExtinction)->AddAttributes(new plGroupAttribute("Underwater", 5.0f), new plDefaultValueAttribute(false)),
     PL_MEMBER_PROPERTY("UnderwaterFogDensity", m_fUnderwaterFogDensity)->AddAttributes(new plGroupAttribute("Underwater", 5.0f), new plDefaultValueAttribute(0.06f), new plClampValueAttribute(0.0f, WaterProfileLimits::UnderwaterFogDensityMax), new plSuffixAttribute(" 1/m")),
     PL_MEMBER_PROPERTY("UnderwaterScattering", m_fUnderwaterScattering)->AddAttributes(new plGroupAttribute("Underwater", 5.0f), new plDefaultValueAttribute(0.65f), new plClampValueAttribute(0.0f, WaterProfileLimits::EffectStrengthMax)),
     PL_MEMBER_PROPERTY("UnderwaterHaze", m_fUnderwaterHaze)->AddAttributes(new plGroupAttribute("Underwater", 5.0f), new plDefaultValueAttribute(0.25f), new plClampValueAttribute(0.0f, 1.0f)),
@@ -287,9 +288,21 @@ void plWaterProfileResource::UpdateMemoryUsage(MemoryUsage& out_memoryUsage)
   out_memoryUsage.m_uiMemoryGPU = 0;
 }
 
+plVec3 plWaterProfileResourceDescriptor::GetSurfaceExtinction() const
+{
+  if (m_bSharedExtinction)
+    return m_vAbsorption + plVec3(m_fUnderwaterFogDensity);
+
+  // Legacy profiles fit extinction to the observed colour of a white bed at the reference depth.
+  const float fDepth = plMath::Max(m_fRefractionDepth, 0.1f);
+  return plVec3(-plMath::Ln(plMath::Clamp(m_ShallowColor.r, 0.02f, 0.98f)) / fDepth,
+    -plMath::Ln(plMath::Clamp(m_ShallowColor.g, 0.02f, 0.98f)) / fDepth,
+    -plMath::Ln(plMath::Clamp(m_ShallowColor.b, 0.02f, 0.98f)) / fDepth);
+}
+
 void plWaterProfileResourceDescriptor::Save(plStreamWriter& inout_stream) const
 {
-  constexpr plUInt8 uiVersion = 5;
+  constexpr plUInt8 uiVersion = 6;
   inout_stream << uiVersion;
 
   inout_stream << m_uiWaveSeed;
@@ -354,6 +367,7 @@ void plWaterProfileResourceDescriptor::Save(plStreamWriter& inout_stream) const
   inout_stream << m_fFoamRoughness;
   inout_stream << m_fFoamBreakupScale;
   inout_stream << m_fReflectedCaustics;
+  inout_stream << m_bSharedExtinction;
 }
 
 void plWaterProfileResourceDescriptor::Load(plStreamReader& inout_stream)
@@ -363,7 +377,7 @@ void plWaterProfileResourceDescriptor::Load(plStreamReader& inout_stream)
   plUInt8 uiVersion = 0;
   inout_stream >> uiVersion;
 
-  if (uiVersion < 1 || uiVersion > 5)
+  if (uiVersion < 1 || uiVersion > 6)
   {
     plLog::Error("Unsupported water profile version '{}'.", uiVersion);
     ResetProfileDescriptor(*this);
@@ -473,6 +487,8 @@ void plWaterProfileResourceDescriptor::Load(plStreamReader& inout_stream)
   {
     inout_stream >> m_fReflectedCaustics;
   }
+  if (uiVersion >= 6)
+    inout_stream >> m_bSharedExtinction;
 
   Sanitize();
 }

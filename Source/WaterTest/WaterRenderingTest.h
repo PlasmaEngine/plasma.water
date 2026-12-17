@@ -11,6 +11,8 @@ class plWaterRenderingTestGameState : public plGameEngineTestGameState
   PL_ADD_DYNAMIC_REFLECTION(plWaterRenderingTestGameState, plGameEngineTestGameState);
 
 public:
+  void ProcessInput() override;
+  bool m_bTiming = false;
   void SetRenderPipeline(const plRenderPipelineResourceHandle& hPipeline);
   bool SetViewRenderMode(plViewRenderMode::Enum mode);
 };
@@ -25,9 +27,10 @@ public:
   /// package, away from the engine's plugins (the renderer, for one), and is not installed anywhere. So it tells
   /// the application what an installation would have set up: plugin search roots, and Assets mounted as the data
   /// directory "plasma.water".
-  static void SetPackageDirectories(plStringView sSdkBinaryDirectory, plStringView sPluginDirectory, plStringView sAssetsDirectory);
+  static void SetPackageDirectories(plStringView sPluginDirectory, plStringView sAssetsDirectory);
 
 protected:
+  virtual void Init_LoadRequiredPlugins() override;
   virtual void Init_AddPluginSearchRoots() override;
   virtual void Init_FileSystem_ConfigureDataDirs() override;
 };
@@ -48,6 +51,12 @@ public:
     LakeJunction,
     OceanDebugModes,
     FiniteDebugModes,
+    UnderwaterDistance,
+    UnderwaterHighSun,
+    UnderwaterLowSun,
+    UnderwaterLimit,
+    UnderwaterParallel,
+    UnderwaterDimSun,
   };
 
   plResult SetupScene(SceneVariant variant);
@@ -77,6 +86,7 @@ protected:
 
 private:
   plRenderPipelineResourceHandle m_hRenderPipeline;
+  plRenderPipelineResourceHandle m_hTransmissionPipeline;
   plGameObjectHandle m_hWaterObject;
   plGameObjectHandle m_hRiverObject;
   plGameObjectHandle m_hJunctionObject;
@@ -104,10 +114,17 @@ protected:
     LakeJunctionContinuity,
     OceanDebugModes,
     FiniteDebugModes,
+    UnderwaterDistance,
+    UnderwaterHighSun,
+    UnderwaterLowSun,
+    UnderwaterLimit,
+    UnderwaterParallel,
+    UnderwaterDimSun,
   };
 
   virtual void SetupSubTests() override;
   virtual plResult InitializeSubTest(plInt32 iIdentifier) override;
+  virtual plResult DeInitializeSubTest(plInt32 iIdentifier) override;
   virtual plTestAppRun RunSubTest(plInt32 iIdentifier, plUInt32 uiInvocationCount) override;
 
 private:
@@ -119,6 +136,8 @@ private:
 
   plWaterRenderingTestApplication* m_pOwnApplication = nullptr;
   plInt32 m_iFrame = -1;
+  bool m_bPreviousGpuStats = false;
+  bool m_bRestoreGpuStats = false;
   plImage m_BaselineImage;
   plImage m_DecayedImage;
   float m_fFirstWakeChangedFraction = 0.0f;

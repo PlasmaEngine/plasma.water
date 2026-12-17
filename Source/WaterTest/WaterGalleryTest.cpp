@@ -5,6 +5,7 @@
 #include <Foundation/Configuration/CVar.h>
 #include <Foundation/IO/FileSystem/FileSystem.h>
 #include <Foundation/IO/FileSystem/FileWriter.h>
+#include <Foundation/System/EnvironmentVariableUtils.h>
 #include <Foundation/Types/TagRegistry.h>
 #include <RendererCore/Components/SplineComponent.h>
 #include <RendererCore/Lights/AmbientLightComponent.h>
@@ -501,7 +502,9 @@ plResult plWaterGalleryApplication::SetupScene(Scene scene, plUInt32 uiVariant)
     case Scene::Beach:
     {
       AddSunAndSky(plVec3(0.35f, 0.45f, 0.82f), 10.0f);
-      AddWaterBody("Ocean", plWaterBodyType::Ocean, makeProfile(MakeOceanProfile()), {}, false);
+      auto beachProfile = MakeOceanProfile();
+      beachProfile.m_bSharedExtinction = plEnvironmentVariableUtils::IsVariableSet("PL_WATER_SHARED_EXTINCTION");
+      AddWaterBody("Ocean", plWaterBodyType::Ocean, makeProfile(std::move(beachProfile)), {}, false);
       // The waterline is x = 0 and the bed falls towards +x: 6% for y < 0 (the gentle beach), 25% for y > 0 (the steep one).
       AddTerrain("Beach", plVec2(-40.0f, -80.0f), plVec2(160.0f, 80.0f), 1.0f, [](const plVec2& p)
         {
@@ -817,6 +820,27 @@ plTestAppRun plGameEngineTestWaterGallery::RunSubTest(plInt32 iIdentifier, plUIn
     case SubTests::OpenOceanStorm:
       return RunShots("OceanStorm");
     case SubTests::Beach:
+      if (plEnvironmentVariableUtils::IsVariableSet("PL_WATER_REPLAY"))
+      {
+        // Reuse exactly the same pan for the beauty, SSR validity, roughness and reflected light views.
+        // Reset simulated time every frame so wave animation does not contribute to the difference.
+        const plInt32 mode = plEnvironmentVariableUtils::GetValueInt("PL_WATER_REPLAY", 0);
+        const plInt32 frame = plMath::Max(0, m_iFrame - 60);
+        const float t = plMath::Min(frame, 59) / 59.0f;
+        const float height = mode == 0 ? 1.2f - 3.0f * plMath::Saturate((frame - 60) / 40.0f) : 1.2f;
+        m_pOwnApplication->SetShot({"Shore", plVec3(32.0f, 26.0f, height), plVec3(5.0f, 23.0f + t * 14.0f, 0.0f), mode, false, 1.0f});
+        m_pOwnApplication->Run();
+        if (m_iFrame >= 60)
+        {
+          plStringBuilder name;
+          name.SetFormat("Shore_{}_{}", mode, frame);
+          PL_TEST_BOOL(m_pOwnApplication->SaveShot(name).Succeeded());
+        }
+        if (frame < (mode == 0 ? 119 : 59))
+          return plTestAppRun::Continue;
+        m_pOwnApplication->SetShot(m_pOwnApplication->GetShots(m_Scene)[0]);
+        return plTestAppRun::Quit;
+      }
       return RunShots("Beach");
     case SubTests::ShadedCove:
       return RunShots("Cove");

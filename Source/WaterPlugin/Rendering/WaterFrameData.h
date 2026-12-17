@@ -54,6 +54,7 @@ public:
   float m_fMaxUnderwaterDistance = 80.0f;
   float m_fSimulationTime = 0.0f;
   float m_fUnderwaterFogDensity = 0.06f;
+  float m_fSharedExtinctionWeight = 0.0f;
   float m_fUnderwaterScattering = 0.65f;
   float m_fUnderwaterHaze = 0.25f;
   float m_fUnderwaterDistortion = 0.18f;

@@ -33,6 +33,14 @@ float3 SampleUnderwaterScene(float2 uv, uint eyeIndex)
   return WaterUnderwaterSceneColor.SampleLevel(LinearClampSampler, float3(uv, eyeIndex), 0).rgb / max(PreExposure, 1.0e-30);
 }
 
+float UnderwaterViewDepth(float2 uv, float depth)
+{
+  // Bound a clear infinite far plane before subtracting the two depths for distortion rejection.
+  if (GetCameraToScreenMatrix()._44 == 0.0)
+    return min(LinearizeZBufferDepth(depth), 1.0e10);
+  return ScreenCoordToViewSpace(uv, depth).z;
+}
+
 float4 main(PS_IN input) : SV_Target0
 {
 #if CAMERA_MODE == CAMERA_MODE_STEREO
@@ -51,32 +59,52 @@ float4 main(PS_IN input) : SV_Target0
   const float2 candidateDistortedUV = clamp(uv + distortion, 0.001, 0.999);
 
   const float rawSceneDepth = WaterUnderwaterSceneDepth.SampleLevel(PointClampSampler, float3(uv, eyeIndex), 0).r;
-  const float sceneDistance = LinearizeZBufferDepth(rawSceneDepth);
+  const float sceneDistance = UnderwaterViewDepth(uv, rawSceneDepth);
   const float distortedRawSceneDepth = WaterUnderwaterSceneDepth.SampleLevel(PointClampSampler, float3(candidateDistortedUV, eyeIndex), 0).r;
-  const float distortedSceneDistance = LinearizeZBufferDepth(distortedRawSceneDepth);
+  const float distortedSceneDistance = UnderwaterViewDepth(candidateDistortedUV, distortedRawSceneDepth);
   const float depthDifference = abs(distortedSceneDistance - sceneDistance);
   const float depthRejectStart = max(0.1, sceneDistance * 0.01);
   const float depthRejectEnd = max(0.5, sceneDistance * 0.08);
   const float distortionDepthValidity = 1.0 - smoothstep(depthRejectStart, depthRejectEnd, depthDifference);
   const float2 distortedUV = lerp(uv, candidateDistortedUV, distortionDepthValidity);
   const float exitDistance = WaterUnderwaterExitDepth.SampleLevel(PointClampSampler, float3(uv, eyeIndex), 0).r;
-  const float finiteExitDistance = (WaterCameraParams.w > 0.5 && exitDistance > 0.0) ? exitDistance : WaterCameraParams.y;
-  const float waterDistance = clamp(min(sceneDistance, finiteExitDistance), 0.0, WaterCameraParams.y);
+  // Both depth inputs are axial. Reconstruct a finite ray even for clear pixels and an infinite far plane.
+  // A parallel projection already measures metres along the ray.
+  const bool perspective = GetCameraToScreenMatrix()._44 == 0.0;
+  const float3 viewRay = perspective ? normalize(ScreenCoordToViewSpace(uv, 0.5)) : float3(0.0, 0.0, 1.0);
+  const float3 viewDirection = mul((float3x3)GetCameraToWorldMatrix(), viewRay);
+  const bool hasExit = WaterCameraParams.w > 0.5 && exitDistance > 0.0;
+  const float endDepth = hasExit ? min(sceneDistance, exitDistance) : sceneDistance;
+  const float waterDistance = clamp(endDepth / max(abs(viewRay.z), 1.0e-5), 0.0, WaterCameraParams.y);
 
   float3 color = SampleUnderwaterScene(distortedUV, eyeIndex);
   const float3 extinction = max(WaterAbsorptionAndDensity.xyz, 0.0) + max(WaterAbsorptionAndDensity.w, 0.0).xxx;
   const float3 transmittance = exp(-extinction * waterDistance);
-  const float3 scattering = WaterScatteringAndIntensity.xyz * (1.0 - transmittance) * WaterScatteringAndIntensity.w * max(WaterProfileParams.x, 0.0);
+  float3 scatterWeight = 1.0 - transmittance;
+  if (WaterProfileParams.w > 0.0)
+  {
+    // Single scattering beneath a locally level surface. The total sun-to-sample-to-eye path is linear
+    // along the view ray. Integrate its exponential using the shorter endpoint to avoid overflow.
+    const float sunZ = WaterMainLightDirectionAndShaftIntensity.z;
+    const float invSunZ = rcp(max(sunZ, 1.0e-4));
+    const float startPath = WaterCameraParams.x * invSunZ;
+    const float endPath = waterDistance + max(WaterCameraParams.x - viewDirection.z * waterDistance, 0.0) * invSunZ;
+    const float3 delta = extinction * abs(endPath - startPath);
+    // (1 - exp(-x)) / x tends to one for equal paths.
+    const float3 mean = exp(-extinction * min(startPath, endPath)) *
+      lerp(1.0 - 0.5 * min(delta, 0.001), (1.0 - exp(-delta)) / max(delta, 0.001), step(0.001, delta));
+    const float3 sunlight = sunZ > 0.0 ? WaterMainLightColor.rgb * mean * (extinction * waterDistance) : 0.0;
+    scatterWeight = lerp(scatterWeight, sunlight, WaterProfileParams.w);
+  }
+  const float3 scattering = WaterScatteringAndIntensity.xyz * scatterWeight * WaterScatteringAndIntensity.w * max(WaterProfileParams.x, 0.0);
   color = color * transmittance + scattering;
   const float haze = saturate(WaterProfileParams.y) * (1.0 - exp(-waterDistance * 0.035));
   color = lerp(color, WaterScatteringAndIntensity.xyz * 2.5, haze);
 
-  const float3 worldPosition = ScreenCoordToWorldSpace(uv, rawSceneDepth);
   // Wave-coherent transmitted caustics are accumulated into the scene color before this pass. Keeping the
   // old screen-space sine pattern here would double-light underwater receivers and visibly drift away from
   // the rendered surface waves.
 
-  const float3 viewDirection = normalize(worldPosition - GetCameraPosition());
   const float shaftAlignment = pow(saturate(dot(viewDirection, WaterMainLightDirectionAndShaftIntensity.xyz)), 8.0);
   // World-anchored, incommensurate phases remain stable under camera motion and agree between stereo eyes.
   const float3 shaftSamplePosition = GetCameraPosition() + viewDirection * (0.5 * min(waterDistance, 48.0));
