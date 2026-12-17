@@ -5,12 +5,19 @@ For people who place water in a scene. What the code does is in the source and i
 ## Matching surface and underwater light
 
 Underwater transmission follows the distance along each camera ray, up to the nearest wall, water exit or distance limit.
-At wide camera angles this can make the edges of the image darker than before.
+This correction applies to **every profile**, including existing assets with Shared Extinction off.
+Wide-angle underwater views can darken towards the edges because those rays travel farther through the water.
 
 Turn on **Shared Extinction** in the profile's Underwater group to use Absorption plus Underwater Fog Density
 for surface transmission as well. With this option, sunlight entering the water also fades on its way to each
 scattering point. A low sun travels farther through water than an overhead sun. The approximation assumes a locally
 horizontal surface and a directional light. Without that light, the direct scattering contribution is zero.
+The dominant sun colours the shared scattering term and scales it by its intensity divided by 10, clamped to
+the range 0–4. An intensity of 5 gives half the direct scattering of 10 at the same angle. The existing
+underwater light scale keeps very bright suns bounded. Transmission is independent of sun intensity.
+At a junction with a legacy profile, the blend weight fades between the legacy scattering term and this
+sunlit term, so switching profiles can change brightness as well as colour.
+
 Haze and shafts remain separate controls. Leave the option off to keep the shallow-colour and refraction-depth
 fit at the surface and the original underwater scattering response. Profiles saved before version 6 load with it off.
 

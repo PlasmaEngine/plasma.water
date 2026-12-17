@@ -44,11 +44,6 @@ public:
   {
     AboveWater,
     Underwater,
-    UnderwaterDistance,
-    UnderwaterHighSun,
-    UnderwaterLowSun,
-    UnderwaterLimit,
-    UnderwaterParallel,
     FlatLitWater, ///< Flat surface (amplitude 0, no spectrum) with a sun, so interaction ripples are the ONLY moving detail.
     TransmittedCaustics,
     ReflectedCaustics,
@@ -56,6 +51,12 @@ public:
     LakeJunction,
     OceanDebugModes,
     FiniteDebugModes,
+    UnderwaterDistance,
+    UnderwaterHighSun,
+    UnderwaterLowSun,
+    UnderwaterLimit,
+    UnderwaterParallel,
+    UnderwaterDimSun,
   };
 
   plResult SetupScene(SceneVariant variant);
@@ -106,11 +107,6 @@ protected:
   {
     NoLightAboveWater,
     NoLightUnderwater,
-    UnderwaterDistance,
-    UnderwaterHighSun,
-    UnderwaterLowSun,
-    UnderwaterLimit,
-    UnderwaterParallel,
     InteractionDisplacement,
     TransmittedCaustics,
     ReflectedCaustics,
@@ -118,10 +114,17 @@ protected:
     LakeJunctionContinuity,
     OceanDebugModes,
     FiniteDebugModes,
+    UnderwaterDistance,
+    UnderwaterHighSun,
+    UnderwaterLowSun,
+    UnderwaterLimit,
+    UnderwaterParallel,
+    UnderwaterDimSun,
   };
 
   virtual void SetupSubTests() override;
   virtual plResult InitializeSubTest(plInt32 iIdentifier) override;
+  virtual plResult DeInitializeSubTest(plInt32 iIdentifier) override;
   virtual plTestAppRun RunSubTest(plInt32 iIdentifier, plUInt32 uiInvocationCount) override;
 
 private:
@@ -134,6 +137,7 @@ private:
   plWaterRenderingTestApplication* m_pOwnApplication = nullptr;
   plInt32 m_iFrame = -1;
   bool m_bPreviousGpuStats = false;
+  bool m_bRestoreGpuStats = false;
   plImage m_BaselineImage;
   plImage m_DecayedImage;
   float m_fFirstWakeChangedFraction = 0.0f;

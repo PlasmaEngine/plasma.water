@@ -291,7 +291,7 @@ plResult plWaterRenderingTestApplication::SetupScene(SceneVariant variant)
                                   variant == SceneVariant::OceanReflectedCausticsSuppressed;
   const bool bProjectedCaustics = variant == SceneVariant::TransmittedCaustics || bReflectedCaustics;
 
-  const bool bTestSun = variant == SceneVariant::UnderwaterHighSun || variant == SceneVariant::UnderwaterLowSun;
+  const bool bTestSun = variant == SceneVariant::UnderwaterHighSun || variant == SceneVariant::UnderwaterLowSun || variant == SceneVariant::UnderwaterDimSun;
   const bool bDistance = variant == SceneVariant::UnderwaterDistance || variant == SceneVariant::UnderwaterLimit ||
                          variant == SceneVariant::UnderwaterParallel || bTestSun;
   auto& hPipeline = bDistance ? m_hTransmissionPipeline : m_hRenderPipeline;
@@ -523,7 +523,7 @@ plResult plWaterRenderingTestApplication::SetupScene(SceneVariant variant)
       sunDesc.m_sName.Assign("TestSun");
       if (bTestSun)
       {
-        const plVec3 toSun = variant == SceneVariant::UnderwaterHighSun ? plVec3::MakeAxisZ() : plVec3(plMath::Sqrt(0.75f), 0, 0.5f);
+        const plVec3 toSun = variant == SceneVariant::UnderwaterLowSun ? plVec3(plMath::Sqrt(0.75f), 0, 0.5f) : plVec3::MakeAxisZ();
         sunDesc.m_LocalRotation = plQuat::MakeShortestRotation(-plVec3::MakeAxisX(), toSun);
       }
       else if (variant == SceneVariant::FlatLitWater)
@@ -540,7 +540,8 @@ plResult plWaterRenderingTestApplication::SetupScene(SceneVariant variant)
       m_pWorld->CreateObject(sunDesc, pSunObject);
       plDirectionalLightComponent* pSun = nullptr;
       plDirectionalLightComponent::CreateComponent(pSunObject, pSun);
-      pSun->SetIntensity(bTestSun ? 10.0f : (variant == SceneVariant::FlatLitWater ? 3.0f : 60.0f));
+      const float fTestIntensity = variant == SceneVariant::UnderwaterDimSun ? 5.0f : 10.0f;
+      pSun->SetIntensity(bTestSun ? fTestIntensity : (variant == SceneVariant::FlatLitWater ? 3.0f : 60.0f));
 
       if (variant == SceneVariant::FlatLitWater)
       {
@@ -826,6 +827,7 @@ void plGameEngineTestWaterRendering::SetupSubTests()
   AddSubTest("Underwater Low Sun", SubTests::UnderwaterLowSun);
   AddSubTest("Underwater Limit", SubTests::UnderwaterLimit);
   AddSubTest("Underwater Parallel", SubTests::UnderwaterParallel);
+  AddSubTest("Underwater Dim Sun", SubTests::UnderwaterDimSun);
 }
 
 plResult plGameEngineTestWaterRendering::InitializeSubTest(plInt32 iIdentifier)
@@ -847,6 +849,8 @@ plResult plGameEngineTestWaterRendering::InitializeSubTest(plInt32 iIdentifier)
     return m_pOwnApplication->SetupScene(plWaterRenderingTestApplication::SceneVariant::UnderwaterHighSun);
   if (iIdentifier == SubTests::UnderwaterLowSun)
     return m_pOwnApplication->SetupScene(plWaterRenderingTestApplication::SceneVariant::UnderwaterLowSun);
+  if (iIdentifier == SubTests::UnderwaterDimSun)
+    return m_pOwnApplication->SetupScene(plWaterRenderingTestApplication::SceneVariant::UnderwaterDimSun);
   if (iIdentifier == SubTests::UnderwaterLimit)
     return m_pOwnApplication->SetupScene(plWaterRenderingTestApplication::SceneVariant::UnderwaterLimit);
   if (iIdentifier == SubTests::UnderwaterParallel)
@@ -855,9 +859,11 @@ plResult plGameEngineTestWaterRendering::InitializeSubTest(plInt32 iIdentifier)
   {
     if (plEnvironmentVariableUtils::IsVariableSet("PL_WATER_DISTANCE_BENCH"))
     {
-      if (auto* pStats = static_cast<plCVarBool*>(plCVar::FindCVarByName("Rendering.Profiling.GPUStats")))
+      if (auto* pVar = plCVar::FindCVarByName("Rendering.Profiling.GPUStats"); pVar && pVar->GetType() == plCVarType::Bool)
       {
+        auto* pStats = static_cast<plCVarBool*>(pVar);
         m_bPreviousGpuStats = pStats->GetValue();
+        m_bRestoreGpuStats = true;
         *pStats = true;
       }
     }
@@ -1500,7 +1506,7 @@ plTestAppRun plGameEngineTestWaterRendering::RunSubTest(plInt32 iIdentifier, plU
   if (m_iFrame < 12)
     return plTestAppRun::Continue;
 
-  const bool bTestSun = iIdentifier == SubTests::UnderwaterHighSun || iIdentifier == SubTests::UnderwaterLowSun;
+  const bool bTestSun = iIdentifier == SubTests::UnderwaterHighSun || iIdentifier == SubTests::UnderwaterLowSun || iIdentifier == SubTests::UnderwaterDimSun;
   if (iIdentifier == SubTests::UnderwaterDistance || iIdentifier == SubTests::UnderwaterLimit || iIdentifier == SubTests::UnderwaterParallel || bTestSun)
   {
     if (iIdentifier == SubTests::UnderwaterDistance && plEnvironmentVariableUtils::IsVariableSet("PL_WATER_DISTANCE_BENCH"))
@@ -1512,8 +1518,6 @@ plTestAppRun plGameEngineTestWaterRendering::RunSubTest(plInt32 iIdentifier, plU
       }
       if (m_iFrame < 239)
         return plTestAppRun::Continue;
-      if (auto* pStats = static_cast<plCVarBool*>(plCVar::FindCVarByName("Rendering.Profiling.GPUStats")))
-        *pStats = m_bPreviousGpuStats;
       return plTestAppRun::Quit;
     }
     plImage image;
@@ -1522,7 +1526,9 @@ plTestAppRun plGameEngineTestWaterRendering::RunSubTest(plInt32 iIdentifier, plU
 
     if (plEnvironmentVariableUtils::IsVariableSet("PL_WATER_CAPTURE") && (bTestSun || iIdentifier == SubTests::UnderwaterDistance))
     {
-      const char* name = iIdentifier == SubTests::UnderwaterDistance ? "UnderwaterDistance" : (iIdentifier == SubTests::UnderwaterHighSun ? "HighSun" : "LowSun");
+      const char* name = iIdentifier == SubTests::UnderwaterDistance ? "UnderwaterDistance" :
+                         iIdentifier == SubTests::UnderwaterHighSun ? "HighSun" :
+                         iIdentifier == SubTests::UnderwaterDimSun ? "DimSun" : "LowSun";
       PL_TEST_BOOL(image.SaveTo(plStringBuilder(":imgout/", name, ".png")).Succeeded());
     }
     const plUInt32 w = image.GetWidth();
@@ -1538,9 +1544,10 @@ plTestAppRun plGameEngineTestWaterRendering::RunSubTest(plInt32 iIdentifier, plU
         const float transmission = plMath::Exp(-sigma * fRange);
         if (!bTestSun)
           return transmission;
-        const float sunPath = iIdentifier == SubTests::UnderwaterHighSun ? 4.0f : 8.0f;
+        const float sunPath = iIdentifier == SubTests::UnderwaterLowSun ? 8.0f : 4.0f;
+        const float lightScale = iIdentifier == SubTests::UnderwaterDimSun ? 0.5f : 1.0f;
         const float slope = 1.0f + sunPath / fRange;
-        return transmission + 0.5f * plMath::Exp(-sigma * sunPath) * (1.0f - plMath::Exp(-sigma * slope * fRange)) / slope;
+        return transmission + lightScale * 0.5f * plMath::Exp(-sigma * sunPath) * (1.0f - plMath::Exp(-sigma * slope * fRange)) / slope;
       };
       PL_TEST_FLOAT(linear.r, expected(0.3f), 0.01f);
       PL_TEST_FLOAT(linear.g, expected(0.2f), 0.01f);
@@ -1559,4 +1566,15 @@ plTestAppRun plGameEngineTestWaterRendering::RunSubTest(plInt32 iIdentifier, plU
   }
 
   return plTestAppRun::Quit;
+}
+
+plResult plGameEngineTestWaterRendering::DeInitializeSubTest(plInt32 iIdentifier)
+{
+  if (m_bRestoreGpuStats)
+  {
+    if (auto* pVar = plCVar::FindCVarByName("Rendering.Profiling.GPUStats"); pVar && pVar->GetType() == plCVarType::Bool)
+      *static_cast<plCVarBool*>(pVar) = m_bPreviousGpuStats;
+    m_bRestoreGpuStats = false;
+  }
+  return SUPER::DeInitializeSubTest(iIdentifier);
 }
