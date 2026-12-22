@@ -76,6 +76,7 @@ private:
   plGALTextureHandle m_hSpectrumScratch[2];
   plGALTextureHandle m_hInteraction;
   plGALBufferHandle m_hProfileBuffer;
+  plGALBufferHandle m_hPhaseStepBuffer; ///< Phase steps per tick of every matched wave (plWaterSpectrum::ComputePhaseStepTable).
   plGALBufferHandle m_hInteractionBuffer;
   plGALBufferHandle m_hInteractionTileBuffer;
 
@@ -93,6 +94,12 @@ private:
   };
   ScaleCache m_ScaleCache[MaxSpectrumProfiles];
   float GetAmplitudeScale(plUInt32 uiSlot);
+
+  plUInt32 GetPhaseStepStride() const { return m_Quality.m_uiSpectrumResolution / 4u + 1u; }
+  /// Uploads the phase steps of the slots whose waves changed since the last call.
+  void UploadPhaseSteps(const plRenderGraphContext& ctx, plRenderGraphBufferHandle hPhaseStepBuffer);
+  plUInt64 m_uiPhaseStepKeys[MaxSpectrumProfiles] = {};
+
   plStaticArray<ProfileSlot, MaxSpectrumProfiles> m_Profiles;
 
   /// An admitted interaction: one analytic expanding ring, alive until its lifetime expires. The atlas is a
@@ -109,6 +116,7 @@ private:
   plDynamicArray<LiveInteraction> m_LiveInteractions;
 
   plTime m_TotalTime;
+  plUInt64 m_uiSimulationTick = 0;
   plTime m_LastExecuteWorldTime;
   plTime m_LastDropLogTime;
   plVec2 m_vInteractionAnchor = plVec2::MakeZero();

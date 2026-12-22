@@ -15,6 +15,17 @@ and interactions still add ripples. Fresh contacts locally suppress the cosmetic
 flow heading for the world-space base and ribbon coordinates for surface detail. For a matched junction,
 enable the option on both bodies. A mixed pair retains the legacy wave blend.
 
+Matched wind waves are the same on every tier that draws them. Balanced, High and Ultra share the large tiles, with
+the same waves at the same height in the same place, and a lower tier only leaves out the shortest ones. So a player
+on Balanced and one on Ultra see the same crests, and changing the quality keeps the sea. Their phases advance in whole
+steps per simulation tick and stay exact however long a world runs. The pattern repeats after 4.85 hours. Small surface
+detail (micro normals, foam drift) and profiles without Match Gameplay Waves still use the running time as a float.
+
+The shared tiles come at a price on Ultra: its second tile carries more of the waves than it does without the option, so
+the sea repeats sooner at that scale (70 m with the Ocean preset, 235 m with North Sea), as it does on High. Matched
+waves also sit half a texel away from where the same seed puts them without the option, because that is where the
+gameplay query expects them.
+
 The Spectrum tab shows the effective bands at the selected preview quality. Low keeps the base alone.
 Balanced allows two 128² cascades, High three 128² and Ultra four 256². Hardware support can lower these
 limits. Four distinct spectra can be visible together. Bodies with the same simulation inputs share a field.

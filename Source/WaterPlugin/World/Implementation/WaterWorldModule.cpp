@@ -10,6 +10,7 @@
 #include <RendererCore/Debug/DebugRenderer.h>
 #include <RendererCore/Meshes/MeshBufferResource.h>
 #include <WaterPlugin/Components/OceanComponent.h>
+#include <WaterPlugin/Rendering/WaterSpectrum.h>
 #include <WaterPlugin/World/WaterWorldModule.h>
 
 #include <Shaders/Water/WaterProfileData.h>
@@ -803,7 +804,7 @@ void plWaterWorldModule::CopyOceanCutouts(plWaterBodyId oceanId, plDynamicArray<
   }
 }
 
-static void BuildWaterSwell(const plWaterProfileResourceDescriptor& profile, plVec4 (&out_swell)[16])
+static void BuildWaterSwell(const plWaterProfileResourceDescriptor& profile, plVec4 (&out_swell)[16], plUInt32 (&out_uiSteps)[16])
 {
   for (plUInt32 i = 0; i < 16; ++i)
   {
@@ -812,6 +813,7 @@ static void BuildWaterSwell(const plWaterProfileResourceDescriptor& profile, plV
     const float k = 2.0f * plMath::Pi<float>() / plMath::Max(profile.m_fBaseWavelength * fScale, 0.1f);
     const float fPhase = HashToUnitFloat(profile.m_uiWaveSeed + i * 53u + 13u) * 2.0f * plMath::Pi<float>();
     out_swell[i] = plVec4(fJitter, k, fPhase, plMath::Pow(0.65f, static_cast<float>(i)));
+    out_uiSteps[i] = plWaterSpectrum::ComputePhaseSteps(k);
   }
 }
 
@@ -847,10 +849,16 @@ static void FillWaterProfileFields(plWaterGpuProfile& out_entry, const plWaterPr
 void plWaterFillGpuProfile(plWaterGpuProfile& out_entry, const plWaterProfileResourceDescriptor& profile, plWaterBodyType::Enum type, float fFlowSpeed)
 {
   FillWaterProfileFields(out_entry, profile, type, fFlowSpeed);
-  BuildWaterSwell(profile, out_entry.Swell);
+  plUInt32 uiSteps[16];
+  BuildWaterSwell(profile, out_entry.Swell, uiSteps);
 }
 
 plUInt32 plWaterWorldModule::FillGpuProfileTable(plArrayPtr<plWaterGpuProfile> out_entries) const
+{
+  return FillGpuProfileTableAtTick(out_entries, GetSimulationTick());
+}
+
+plUInt32 plWaterWorldModule::FillGpuProfileTableAtTick(plArrayPtr<plWaterGpuProfile> out_entries, plUInt64 uiSimulationTick) const
 {
   PL_LOCK(m_Mutex);
 
@@ -865,6 +873,8 @@ plUInt32 plWaterWorldModule::FillGpuProfileTable(plArrayPtr<plWaterGpuProfile> o
     {
       FillWaterProfileFields(out_entries[i], slot.m_Data.m_Profile, slot.m_Data.m_Descriptor.m_Type, slot.m_Data.m_Descriptor.m_fFlowSpeed);
       plMemoryUtils::Copy(out_entries[i].Swell, slot.m_Swell, PL_ARRAY_SIZE(slot.m_Swell));
+      for (plUInt32 uiWave = 0; uiWave < PL_ARRAY_SIZE(slot.m_Swell); ++uiWave)
+        out_entries[i].Swell[uiWave].z -= plWaterSpectrum::ComputePhase(slot.m_uiSwellSteps[uiWave], uiSimulationTick);
       uiCount = i + 1;
     }
     else
@@ -916,7 +926,7 @@ void plWaterWorldModule::PrepareBody(BodySlot& slot, const plWaterBodyDescriptor
   }
   if (descriptor.m_bOverrideWaveAmplitude)
     slot.m_Data.m_Profile.m_fWaveAmplitude = plMath::Max(descriptor.m_fWaveAmplitudeOverride, 0.0f);
-  BuildWaterSwell(slot.m_Data.m_Profile, slot.m_Swell);
+  BuildWaterSwell(slot.m_Data.m_Profile, slot.m_Swell, slot.m_uiSwellSteps);
 
   if (descriptor.m_Type == plWaterBodyType::Ocean)
   {
@@ -1511,9 +1521,7 @@ bool plWaterWorldModule::SampleBody(const BodySlot& slot, const plWaterSurfaceQu
   {
     const plVec2 primaryDirection = body.m_Type == plWaterBodyType::River ? NormalizeOr(flow.GetAsVec2(), slot.m_Data.m_Profile.m_vWindDirection)
                                                                           : slot.m_Data.m_Profile.m_vWindDirection;
-    EvaluateWaves(slot, query.m_vPosition.GetAsVec2(), primaryDirection, fWaveAttenuation,
-      static_cast<double>(uiSimulationTick) * s_fFixedStepSeconds,
-      fWaveHeight, waveNormal, waveVelocity);
+    EvaluateWaves(slot, query.m_vPosition.GetAsVec2(), primaryDirection, fWaveAttenuation, uiSimulationTick, fWaveHeight, waveNormal, waveVelocity);
   }
 
   fSurfaceHeight += fWaveHeight;
@@ -1681,7 +1689,7 @@ plUInt64 plWaterWorldModule::ResolveConnectedNetworkId(plWaterBodyId bodyId) con
 }
 
 void plWaterWorldModule::EvaluateWaves(const BodySlot& slot, const plVec2& position,
-  const plVec2& primaryDirection, float fAmplitudeScale, double fTime,
+  const plVec2& primaryDirection, float fAmplitudeScale, plUInt64 uiSimulationTick,
   float& out_fHeight, plVec3& out_normal, plVec3& out_velocity)
 {
   out_fHeight = 0.0f;
@@ -1705,7 +1713,7 @@ void plWaterWorldModule::EvaluateWaves(const BodySlot& slot, const plVec2& posit
     const plVec2 direction(plMath::Cos(plAngle::MakeFromRadian(fAngle)), plMath::Sin(plAngle::MakeFromRadian(fAngle)));
     const float k = component.y;
     const float omega = plMath::Sqrt(9.81f * k);
-    const float phase = k * direction.Dot(position) - omega * static_cast<float>(fTime) + component.z;
+    const float phase = k * direction.Dot(position) - plWaterSpectrum::ComputePhase(slot.m_uiSwellSteps[i], uiSimulationTick) + component.z;
     const float fAmplitude = profile.m_fWaveAmplitude * plMath::Saturate(fAmplitudeScale) * fWeight;
     const float fSin = plMath::Sin(plAngle::MakeFromRadian(phase));
     const float fCos = plMath::Cos(plAngle::MakeFromRadian(phase));

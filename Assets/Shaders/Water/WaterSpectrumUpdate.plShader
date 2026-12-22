@@ -18,6 +18,9 @@ DESKTOP
 //   B.xy = slope y + i * d(displacement x)/dx B.zw = d(displacement y)/dy + i * d(displacement x)/dy
 
 StructuredBuffer<plWaterGpuSpectrumProfile> WaterSpectrumProfiles;
+// Phase steps per tick of matched waves: a square table per layer, indexed by the absolute wave index. The CPU query
+// builds its waves from the same integers (plWaterSpectrum::ComputePhaseStepTable).
+StructuredBuffer<uint> WaterSpectrumPhaseSteps;
 RWTexture2DArray<float4> WaterSpectrumFrequencyA;
 RWTexture2DArray<float4> WaterSpectrumFrequencyB;
 
@@ -25,6 +28,22 @@ RWTexture2DArray<float4> WaterSpectrumFrequencyB;
 float2 ComplexPack(float2 a, float2 b)
 {
   return float2(a.x - b.y, a.y + b.x);
+}
+
+// How far a wave has turned, in radians.
+float WavePhase(int2 waveIndex, float waveNumber, uint layer, bool matched)
+{
+  if (!matched)
+    return sqrt(9.81 * waveNumber) * WaterSimulationTime.x;
+
+  const uint stride = WaterSimulationSize.x / 4u + 1u;
+  const uint2 index = uint2(abs(waveIndex));
+  if (any(index >= stride))
+    return 0.0;
+
+  // The product wraps at 2^32, which is a whole number of periods, so the phase is exact after any uptime.
+  const uint steps = WaterSpectrumPhaseSteps[(layer * stride + index.y) * stride + index.x];
+  return float((steps * WaterSimulationTick.x) & (WATER_PHASE_PERIOD - 1u)) * (6.2831853 / float(WATER_PHASE_PERIOD));
 }
 
 [numthreads(WATER_SIMULATION_THREAD_GROUP_SIZE, WATER_SIMULATION_THREAD_GROUP_SIZE, 1)]
@@ -55,8 +74,8 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
   const float baseWavelength = max(profile.WaveParams.x, 0.05);
   const float domainLength = WaterCascadeLength(baseWavelength, float(cascadeIndex), float(cascadeCount));
   const float bandHigh = WaterEffectiveBandHigh(baseWavelength, float(cascadeIndex), float(cascadeCount), resolution, profile.BandParams.x);
-  const float bandLow = WaterCascadeBandLow(baseWavelength, float(cascadeIndex), float(cascadeCount), resolution);
-  const uint seed = profile.ProfileParams.x ^ (cascadeIndex * 0x85ebca6bu);
+  const float bandLow = WaterCascadeBandLow(baseWavelength, float(cascadeIndex), float(cascadeCount), resolution, profile.BandParams.x);
+  const uint seed = WaterCascadeSeed(profile.ProfileParams.x, cascadeIndex, cascadeCount, profile.BandParams.x);
 
   const float2 h0 = WaterInitialAmplitude(waveIndex, domainLength, bandLow, bandHigh, profile, seed);
   const float2 h0Opposite = WaterInitialAmplitude(-waveIndex, domainLength, bandLow, bandHigh, profile, seed);
@@ -67,10 +86,17 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
   float c;
   // With the positive inverse transform, -omega*t sends the dominant +k lobe downwind.
   const float phaseSign = WaterSpectrumPhaseSign(profile.BandParams.x);
-  sincos(phaseSign * sqrt(9.81 * waveNumber) * WaterSimulationTime.x, s, c);
+  sincos(phaseSign * WavePhase(waveIndex, waveNumber, dispatchThreadId.z, profile.BandParams.x > 0.0), s, c);
 
   // Combine opposite modes as a conjugate pair to keep the height field real.
-  const float2 height = ComplexMultiply(h0, float2(c, s)) + ComplexMultiply(float2(h0Opposite.x, -h0Opposite.y), float2(c, -s));
+  float2 height = ComplexMultiply(h0, float2(c, s)) + ComplexMultiply(float2(h0Opposite.x, -h0Opposite.y), float2(c, -s));
+  if (profile.BandParams.x > 0.0)
+  {
+    // The surface samples a texel at its centre, so the field is evaluated there. Without this, waves would sit half a
+    // texel off, which is several metres on the largest tile and a different distance on every tier.
+    sincos(3.14159265 * float(waveIndex.x + waveIndex.y) / resolution, s, c);
+    height = ComplexMultiply(height, float2(c, s));
+  }
 
   const float2 direction = waveNumber > 1.0e-6 ? k / waveNumber : float2(0.0, 0.0);
   const float2 iHeight = float2(-height.y, height.x);

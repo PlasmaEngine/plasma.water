@@ -26,5 +26,5 @@ struct PL_SHADER_STRUCT plWaterGpuProfile
   FLOAT4(FoamColor);
   FLOAT4(CausticParams);          // x: transmitted strength, y: reflected strength, zw: unused
   FLOAT4(SwellParams);            // x: matching component count (zero for legacy), y: shared scattering, z: underwater scattering, w: residual fade
-  FLOAT4(Swell[16]);              // relative angle, wave number, phase offset, weight
+  FLOAT4(Swell[16]);              // relative angle, wave number, phase at the current tick, weight
 };

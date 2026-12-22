@@ -42,7 +42,7 @@ WaterWaveField EvaluateWaterProfileWaves(plWaterGpuProfile profile, float3 baseW
   [branch]
   if (field.Matching > 0.0)
   {
-    const float4 swell = EvaluateWaterSwell(profile, baseWorldPosition.xy, vertexFlowDirection, simulationTime) * waveAttenuation;
+    const float4 swell = EvaluateWaterSwell(profile, baseWorldPosition.xy, vertexFlowDirection) * waveAttenuation;
     field.Offset = float3(0.0, 0.0, swell.z);
     field.Gradient = swell.xy;
   }

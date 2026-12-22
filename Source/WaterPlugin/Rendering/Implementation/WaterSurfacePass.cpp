@@ -13,6 +13,7 @@
 #include <RendererFoundation/Resources/Texture.h>
 #include <WaterPlugin/Rendering/WaterFrameData.h>
 #include <WaterPlugin/Rendering/WaterRenderData.h>
+#include <WaterPlugin/Rendering/WaterSpectrum.h>
 #include <WaterPlugin/Rendering/WaterSurfacePass.h>
 
 #include <Shaders/Water/WaterCausticFieldConstants.h>
@@ -633,7 +634,9 @@ void plWaterSurfacePass::RefreshGpuSpectrumProfiles()
     profile.m_SpectrumMode = static_cast<plWaterWaveSpectrumMode::Enum>(it->m_uiSpectrumMode);
     profile.m_fSmallestGpuWavelength = plMath::Max(it->m_fSmallestGpuWavelength, 0.01f);
     profile.m_fFoamCrestThreshold = it->m_fFoamCrestThreshold;
-    profile.m_uiGpuCascadeCount = static_cast<plUInt8>(plMath::Min<plUInt32>(it->m_uiGpuCascadeCount, m_SimulationQuality.m_uiSpectrumCascadeCount));
+    // The simulation draws as many cascades as the tier has. Matched waves are normalised by the profile's own count.
+    const plUInt32 uiCascadeLimit = it->m_bMatchGameplayWaves ? plWaterSpectrum::s_uiMaxCascades : m_SimulationQuality.m_uiSpectrumCascadeCount;
+    profile.m_uiGpuCascadeCount = static_cast<plUInt8>(plMath::Min<plUInt32>(it->m_uiGpuCascadeCount, uiCascadeLimit));
     profile.m_uiGpuCascadeResolution = m_SimulationQuality.m_uiSpectrumResolution;
     profile.m_uiCpuWaveCount = it->m_uiCpuWaveCount;
     const plUInt32 uiSlot = m_GpuSimulation.RegisterSpectrumProfile(profile, uiPreferred);

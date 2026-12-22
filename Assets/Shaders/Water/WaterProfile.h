@@ -11,9 +11,10 @@ plWaterGpuProfile LoadWaterProfile(uint index)
   return WaterProfiles[min(index, count - 1u)];
 }
 
-// The same table, phase sign and weight normalization as plWaterWorldModule::EvaluateWaves.
+// The same table, phase sign and weight normalization as plWaterWorldModule::EvaluateWaves. The phase offsets of the
+// table already hold the simulation tick.
 // xy are the query normal's gradient, z is height and w is vertical velocity.
-float4 EvaluateWaterSwell(plWaterGpuProfile profile, float2 xy, float2 flow, float time)
+float4 EvaluateWaterSwell(plWaterGpuProfile profile, float2 xy, float2 flow)
 {
   float2 axis = profile.WindAndFlow.xy;
   if (profile.SpectrumParams.w > 0.5 && abs(profile.WindAndFlow.z) > 1.0e-6 && dot(flow, flow) > 1.0e-6)
@@ -29,7 +30,7 @@ float4 EvaluateWaterSwell(plWaterGpuProfile profile, float2 xy, float2 flow, flo
     sincos(heading + wave.x, direction.y, direction.x);
     const float omega = sqrt(9.81 * wave.y);
     float s, c;
-    sincos(wave.y * dot(direction, xy) - omega * time + wave.z, s, c);
+    sincos(wave.y * dot(direction, xy) + wave.z, s, c);
     result += float4(direction * (wave.y * c * profile.WaveParams.w), s, -omega * c) * wave.w;
     weight += wave.w;
   }

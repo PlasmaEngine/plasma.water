@@ -198,6 +198,15 @@ bool plWaterGpuSimulation::Initialize(const plWaterQualitySettings& quality)
         pHandle->Invalidate();
       }
     }
+    else
+    {
+      plGALBufferCreationDescription phaseDesc;
+      phaseDesc.m_uiStructSize = sizeof(plUInt32);
+      phaseDesc.m_uiTotalSize = desc.m_uiArraySize * plMath::Square(GetPhaseStepStride()) * phaseDesc.m_uiStructSize;
+      phaseDesc.m_BufferFlags = plGALBufferUsageFlags::StructuredBuffer | plGALBufferUsageFlags::ShaderResource;
+      phaseDesc.m_ResourceAccess.m_bImmutable = false;
+      m_hPhaseStepBuffer = pDevice->CreateBuffer(phaseDesc);
+    }
   }
 
   if (quality.m_uiInteractionAtlasSize > 0)
@@ -265,6 +274,7 @@ void plWaterGpuSimulation::Deinitialize()
   m_LiveInteractions.Clear();
   m_uiLastAppliedSequence = 0;
   m_TotalTime = plTime::MakeZero();
+  m_uiSimulationTick = 0;
   m_LastExecuteWorldTime = plTime::MakeZero();
   m_bHaveSimulationMode = false;
   m_uiCurrentEventCount = 0;
@@ -291,11 +301,15 @@ void plWaterGpuSimulation::DestroyResources()
   m_hInteraction.Invalidate();
   if (!m_hProfileBuffer.IsInvalidated())
     pDevice->DestroyBuffer(m_hProfileBuffer);
+  if (!m_hPhaseStepBuffer.IsInvalidated())
+    pDevice->DestroyBuffer(m_hPhaseStepBuffer);
   if (!m_hInteractionBuffer.IsInvalidated())
     pDevice->DestroyBuffer(m_hInteractionBuffer);
   if (!m_hInteractionTileBuffer.IsInvalidated())
     pDevice->DestroyBuffer(m_hInteractionTileBuffer);
   m_hProfileBuffer.Invalidate();
+  m_hPhaseStepBuffer.Invalidate();
+  plMemoryUtils::ZeroFillArray(m_uiPhaseStepKeys);
   m_hInteractionBuffer.Invalidate();
   m_hInteractionTileBuffer.Invalidate();
 }
@@ -383,6 +397,10 @@ void plWaterGpuSimulation::AddRenderPasses(plRenderGraph& ref_graph, plRenderPip
   const plRenderGraphBufferHandle hProfileBuffer = ref_graph.ImportBuffer(m_hProfileBuffer);
   const plRenderGraphBufferHandle hInteractionBuffer = ref_graph.ImportBuffer(m_hInteractionBuffer);
   const plRenderGraphBufferHandle hInteractionTileBuffer = ref_graph.ImportBuffer(m_hInteractionTileBuffer);
+  const bool bSpectrum = m_Quality.m_bUseSpectrum && !m_hSpectrum.IsInvalidated() && !m_hPhaseStepBuffer.IsInvalidated();
+  plRenderGraphBufferHandle hPhaseStepBuffer;
+  if (bSpectrum)
+    hPhaseStepBuffer = ref_graph.ImportBuffer(m_hPhaseStepBuffer);
 
   // This pass executes every frame even when the render-graph structure is cached. It derives fixed-step count and
   // consumes the current immutable frame snapshot at execution time; interactions therefore cannot get frozen into
@@ -390,10 +408,12 @@ void plWaterGpuSimulation::AddRenderPasses(plRenderGraph& ref_graph, plRenderPip
   {
     auto pass = ref_graph.AddTransferPass("Water Simulation Upload");
     pass.WriteBuffer(hProfileBuffer, plGALResourceState::CopyDestination);
+    if (bSpectrum)
+      pass.WriteBuffer(hPhaseStepBuffer, plGALResourceState::CopyDestination);
     pass.WriteBuffer(hInteractionBuffer, plGALResourceState::CopyDestination);
     pass.WriteBuffer(hInteractionTileBuffer, plGALResourceState::CopyDestination);
     pass.HasSideEffects();
-    pass.SetExecuteCallback([this, pPipeline, hProfileBuffer, hInteractionBuffer, hInteractionTileBuffer, profileRefreshCallback](const plRenderGraphContext& ctx) {
+    pass.SetExecuteCallback([this, pPipeline, bSpectrum, hProfileBuffer, hPhaseStepBuffer, hInteractionBuffer, hInteractionTileBuffer, profileRefreshCallback](const plRenderGraphContext& ctx) {
       // Visible water/profile sets can change while the render graph remains cached. Refresh the owner's
       // registration and profile-to-slot mapping immediately before rebuilding the upload payload.
       if (profileRefreshCallback.IsValid())
@@ -402,7 +422,8 @@ void plWaterGpuSimulation::AddRenderPasses(plRenderGraph& ref_graph, plRenderPip
       plTime worldTime = pPipeline->GetRenderData().GetWorldTime();
       if (const plWaterFrameData* pFrameData = pPipeline->GetRenderData().GetFrameData<plWaterFrameData>())
       {
-        worldTime = plTime::MakeFromSeconds(pFrameData->m_fSimulationTime);
+        // From the tick: a float of seconds is too coarse for the age of a ring after a few hours.
+        worldTime = plTime::MakeFromSeconds(static_cast<double>(pFrameData->m_uiSimulationTick) / 60.0);
         if (!m_bHaveSimulationMode || m_bLastSimulationMode != pFrameData->m_bWorldSimulationEnabled || m_SimulationEpoch != pFrameData->m_SimulationEpoch)
         {
           m_SimulationEpoch = pFrameData->m_SimulationEpoch;
@@ -432,6 +453,7 @@ void plWaterGpuSimulation::AddRenderPasses(plRenderGraph& ref_graph, plRenderPip
       }
       m_LastExecuteWorldTime = worldTime;
       m_TotalTime = worldTime;
+      m_uiSimulationTick = static_cast<plUInt64>(plMath::Max(worldTime.GetSeconds(), 0.0) * 60.0 + 0.5);
 
       const float fRingLifetime = plMath::Clamp<float>(cvar_WaterInteractionRingLifetime, 0.5f, 10.0f);
       auto GetLifetime = [&](plUInt32 uiType) { return uiType == static_cast<plUInt32>(plWaterInteractionType::Splash) ? fRingLifetime : fRingLifetime * 0.4f; };
@@ -579,6 +601,8 @@ void plWaterGpuSimulation::AddRenderPasses(plRenderGraph& ref_graph, plRenderPip
       ctx.GetCommandEncoder()->UpdateBuffer(ctx.ResolveBuffer(hProfileBuffer), 0,
         plArrayPtr<const plUInt8>(reinterpret_cast<const plUInt8*>(gpuProfiles.GetData()), gpuProfiles.GetCount() * sizeof(plWaterGpuSpectrumProfile)),
         plGALUpdateMode::AheadOfTime);
+      if (bSpectrum)
+        UploadPhaseSteps(ctx, hPhaseStepBuffer);
       if (!gpuInteractions.IsEmpty())
       {
         ctx.GetCommandEncoder()->UpdateBuffer(ctx.ResolveBuffer(hInteractionBuffer), 0,
@@ -591,7 +615,7 @@ void plWaterGpuSimulation::AddRenderPasses(plRenderGraph& ref_graph, plRenderPip
     });
   }
 
-  if (m_Quality.m_bUseSpectrum && !m_hSpectrum.IsInvalidated())
+  if (bSpectrum)
   {
     // The wave field of every live cascade, four passes: the field at this moment in the frequency domain, its
     // transform along rows, its transform along columns, and the result in the form the surface shaders read.
@@ -622,6 +646,7 @@ void plWaterGpuSimulation::AddRenderPasses(plRenderGraph& ref_graph, plRenderPip
     {
       auto pass = ref_graph.AddComputePass("Water Spectrum Update");
       pass.ReadBuffer(hProfileBuffer, plGALResourceState::ComputeShaderRead);
+      pass.ReadBuffer(hPhaseStepBuffer, plGALResourceState::ComputeShaderRead);
       pass.WriteTexture(hFrequencyA, {}, plGALResourceState::UnorderedAccessWrite);
       pass.WriteTexture(hFrequencyB, {}, plGALResourceState::UnorderedAccessWrite);
       pass.HasSideEffects();
@@ -645,11 +670,13 @@ void plWaterGpuSimulation::AddRenderPasses(plRenderGraph& ref_graph, plRenderPip
         plWaterSimulationConstants* constants = plRenderContext::GetConstantBufferData<plWaterSimulationConstants>(m_hConstants);
         constants->WaterSimulationSize = plVec4U32(uiResolution, uiResolution, uiLayerCount, MaxSpectrumProfiles);
         constants->WaterSimulationTime = plVec4(static_cast<float>(m_TotalTime.GetSeconds()), static_cast<float>(plMath::Clamp(fSinceLast, 0.0, 30.0)), bStartFoam ? 1.0f : 0.0f, m_fFoamBank);
+        constants->WaterSimulationTick = plVec4U32(static_cast<plUInt32>(m_uiSimulationTick & (WATER_PHASE_PERIOD - 1u)), 0u, 0u, 0u);
         const plRenderViewContext& renderViewContext = *ctx.GetUserData<plRenderViewContext>();
         plRenderContext* pContext = renderViewContext.m_pRenderContext;
         plBindGroupBuilder& bindGroup = pContext->GetBindGroup();
         bindGroup.BindBuffer("plWaterSimulationConstants", m_hConstants);
         bindGroup.BindBuffer("WaterSpectrumProfiles", ctx.ResolveBuffer(hProfileBuffer));
+        bindGroup.BindBuffer("WaterSpectrumPhaseSteps", ctx.ResolveBuffer(hPhaseStepBuffer));
         bindGroup.BindTexture("WaterSpectrumFrequencyA", ctx.ResolveTexture(hFrequencyA));
         bindGroup.BindTexture("WaterSpectrumFrequencyB", ctx.ResolveTexture(hFrequencyB));
         pContext->BindShader(m_hSpectrumShader);
@@ -772,7 +799,8 @@ void plWaterGpuSimulation::AddRenderPasses(plRenderGraph& ref_graph, plRenderPip
 float plWaterGpuSimulation::GetAmplitudeScale(plUInt32 uiSlot)
 {
   const plWaterProfileResourceDescriptor& profile = m_Profiles[uiSlot].m_Profile;
-  const plUInt32 uiCascades = plMath::Min<plUInt32>(profile.m_uiGpuCascadeCount, m_Quality.m_uiSpectrumCascadeCount);
+  // Matched waves are normalised once for all tiers, so their scale depends on the profile alone.
+  const plUInt32 uiCascades = profile.m_bMatchGameplayWaves ? profile.m_uiGpuCascadeCount : plMath::Min<plUInt32>(profile.m_uiGpuCascadeCount, m_Quality.m_uiSpectrumCascadeCount);
   const float values[] = {profile.m_fWaveAmplitude, profile.m_fBaseWavelength, profile.m_vWindDirection.x, profile.m_vWindDirection.y,
     static_cast<float>(profile.m_SpectrumMode.GetValue()), static_cast<float>(uiCascades), static_cast<float>(m_Quality.m_uiSpectrumResolution),
     profile.m_bMatchGameplayWaves ? profile.m_fSmallestGpuWavelength : 0.0f, profile.m_bMatchGameplayWaves ? static_cast<float>(profile.m_uiCpuWaveCount) : 0.0f};
@@ -784,6 +812,37 @@ float plWaterGpuSimulation::GetAmplitudeScale(plUInt32 uiSlot)
     cache.m_fScale = plWaterSpectrum::ComputeAmplitudeScale(profile, m_Quality.m_uiSpectrumResolution, uiCascades);
   }
   return cache.m_fScale;
+}
+
+void plWaterGpuSimulation::UploadPhaseSteps(const plRenderGraphContext& ctx, plRenderGraphBufferHandle hPhaseStepBuffer)
+{
+  const plUInt32 uiStride = GetPhaseStepStride();
+  const plUInt32 uiLayerSize = uiStride * uiStride;
+  plDynamicArray<plUInt32> steps;
+
+  for (plUInt32 uiSlot = 0; uiSlot < MaxSpectrumProfiles; ++uiSlot)
+  {
+    const plWaterProfileResourceDescriptor& profile = m_Profiles[uiSlot].m_Profile;
+    if (!m_Profiles[uiSlot].m_bInUse || !profile.m_bMatchGameplayWaves)
+      continue;
+
+    const plUInt32 uiCascades = plMath::Min<plUInt32>(profile.m_uiGpuCascadeCount, m_Quality.m_uiSpectrumCascadeCount);
+    const float values[] = {profile.m_fBaseWavelength, static_cast<float>(uiCascades)};
+    const plUInt64 uiKey = plHashingUtils::xxHash64(values, sizeof(values), 1);
+    if (uiCascades == 0 || m_uiPhaseStepKeys[uiSlot] == uiKey)
+      continue;
+
+    m_uiPhaseStepKeys[uiSlot] = uiKey;
+    steps.SetCountUninitialized(uiCascades * uiLayerSize);
+    for (plUInt32 uiCascade = 0; uiCascade < uiCascades; ++uiCascade)
+    {
+      plWaterSpectrum::ComputePhaseStepTable(plMath::Max(profile.m_fBaseWavelength, 0.05f), uiCascade, uiCascades, uiStride,
+        steps.GetArrayPtr().GetSubArray(uiCascade * uiLayerSize, uiLayerSize));
+    }
+
+    const plUInt32 uiOffset = uiSlot * m_Quality.m_uiSpectrumCascadeCount * uiLayerSize * sizeof(plUInt32);
+    ctx.GetCommandEncoder()->UpdateBuffer(ctx.ResolveBuffer(hPhaseStepBuffer), uiOffset, steps.GetArrayPtr().ToByteArray(), plGALUpdateMode::AheadOfTime);
+  }
 }
 
 plGALTextureHandle plWaterGpuSimulation::GetSpectrumDisplacement() const

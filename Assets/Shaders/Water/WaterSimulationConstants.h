@@ -4,6 +4,8 @@
 
 #define WATER_SIMULATION_THREAD_GROUP_SIZE 8
 #define WATER_MAX_SPECTRUM_PROFILES 4
+// Matched waves turn by a whole number of steps per simulation tick, this many to a full turn. A power of two.
+#define WATER_PHASE_PERIOD 1048576
 #define WATER_INTERACTION_TILE_COUNT 32
 #define WATER_MAX_INTERACTIONS_PER_TILE 16
 #define WATER_INTERACTION_TILE_EVENT_RECORDS ((WATER_MAX_INTERACTIONS_PER_TILE + 3) / 4)
@@ -28,4 +30,5 @@ CONSTANT_BUFFER(plWaterSimulationConstants, 5)
 {
   UINT4(WaterSimulationSize);  // xy: texels of a cascade, z: layers (profiles x cascades), w: profile slots
   FLOAT4(WaterSimulationTime); // x: time (s), y: elapsed (s), z: reset foam, w: 0 stationary, +/-1 selects drift history bank
+  UINT4(WaterSimulationTick);  // x: simulation tick modulo WATER_PHASE_PERIOD, yzw: unused
 };

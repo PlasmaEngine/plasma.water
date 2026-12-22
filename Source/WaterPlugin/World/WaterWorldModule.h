@@ -247,6 +247,8 @@ public:
   /// spectrum slot of an entry is left at zero and its cascade count holds what the profile asks for; the surface
   /// pass replaces both with what its simulation gave the profile.
   plUInt32 FillGpuProfileTable(plArrayPtr<plWaterGpuProfile> out_entries) const;
+  /// \brief The same with the waves at an explicit tick.
+  plUInt32 FillGpuProfileTableAtTick(plArrayPtr<plWaterGpuProfile> out_entries, plUInt64 uiSimulationTick) const;
   /// \brief Every junction, meshed or not. A junction with m_bValid false and a problem text was left out of the mesh.
   void CopyJunctionRenderSnapshots(plDynamicArray<plWaterJunctionRenderSnapshot>& out_snapshots) const;
 
@@ -260,7 +262,8 @@ private:
   struct BodySlot
   {
     plWaterBodySnapshot m_Data;
-    plVec4 m_Swell[16];
+    plVec4 m_Swell[16];             ///< Relative angle, wave number, phase offset, weight.
+    plUInt32 m_uiSwellSteps[16] = {}; ///< Phase steps per tick, see plWaterSpectrum.
     plUInt32 m_uiGeneration = 1;
     bool m_bInUse = false;
   };
@@ -303,7 +306,7 @@ private:
   void ApplyJunctions(const plWaterSurfaceQuery& query, plUInt64 uiSimulationTick, plWaterSurfaceResult& inout_result) const;
   plUInt64 ResolveConnectedNetworkId(plWaterBodyId bodyId) const;
   static void EvaluateWaves(const BodySlot& slot, const plVec2& position, const plVec2& primaryDirection,
-    float fAmplitudeScale, double fTime,
+    float fAmplitudeScale, plUInt64 uiSimulationTick,
     float& out_fHeight, plVec3& out_normal, plVec3& out_velocity);
   void FlushPendingInteractions();
   void DrawDebug() const;

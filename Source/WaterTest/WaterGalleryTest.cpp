@@ -827,8 +827,17 @@ void plWaterGalleryApplication::CheckSwellAgainstQueries()
   plGALDevice* pDevice = plGALDevice::GetDefaultDevice();
   plGALBufferCreationDescription desc;
   desc.m_BufferFlags = plGALBufferUsageFlags::StructuredBuffer | plGALBufferUsageFlags::ShaderResource;
-  desc.m_uiStructSize = desc.m_uiTotalSize = sizeof(profile);
-  auto hProfile = pDevice->CreateBuffer(desc, plMakeArrayPtr(&profile, 1).ToByteArray());
+  // One table entry per tick: the phases of an entry hold its tick.
+  plDynamicArray<plWaterGpuProfile> profiles;
+  profiles.SetCount(ticks);
+  for (plUInt32 uiTick = 0; uiTick < ticks; ++uiTick)
+  {
+    pModule->FillGpuProfileTableAtTick(table, uiTick);
+    profiles[uiTick] = table[sample.m_BodyId.m_uiIndex];
+  }
+  desc.m_uiStructSize = sizeof(profile);
+  desc.m_uiTotalSize = profiles.GetCount() * sizeof(profile);
+  auto hProfile = pDevice->CreateBuffer(desc, profiles.GetByteArrayPtr());
   desc.m_BufferFlags |= plGALBufferUsageFlags::UnorderedAccess;
   desc.m_ResourceAccess.m_bImmutable = false;
   desc.m_uiStructSize = sizeof(plVec4);
@@ -910,10 +919,11 @@ void plWaterGalleryApplication::CheckSwellAgainstQueries()
         PL_TEST_FLOAT(gpu[probes + 9].w, -1.0f, 0.00001f);
         auto ocean = MakeOceanProfile(profile.WaveParams.x, profile.WaveParams.z, profile.WaveParams.y);
         ocean.m_bMatchGameplayWaves = true;
-        const double target = ocean.m_fWaveAmplitude * plWaterSpectrum::GetSpectrumDeviationShare(ocean);
         for (plUInt32 cutoff = 0; cutoff < 2; ++cutoff)
         {
           ocean.m_fSmallestGpuWavelength = cutoff == 0 ? 0.5f : 2.0f;
+          // High leaves out the shortest waves of the full spectrum, and their share of the height with them.
+          const double target = plMath::Sqrt(plWaterSpectrum::ComputeUnscaledVariance(ocean, 128, 3)) * plWaterSpectrum::ComputeAmplitudeScale(ocean, 128, 3);
           const double measured = plMath::Sqrt(power[cutoff]) * plWaterSpectrum::ComputeAmplitudeScale(ocean, 128, 3);
           plLog::Info("Water High JONSWAP RMS over 8 seeds at {} m cutoff = {} m, target {} m", ocean.m_fSmallestGpuWavelength, measured, target);
           PL_TEST_DOUBLE(measured, target, target * 0.05);

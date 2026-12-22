@@ -69,13 +69,14 @@ void plWaterFrameDataExtractor::PostSortAndBatch(const plView& view, const plDyn
     }
     if (pWaterModule != nullptr)
     {
+      pFrameData->m_uiSimulationTick = pWaterModule->GetSimulationTick();
       pFrameData->m_uiProfileCount = pWaterModule->FillGpuProfileTable(pFrameData->m_Profiles);
       pFrameData->m_SimulationEpoch = pWaterModule->GetSimulationEpoch();
     }
 
     if (pWaterModule != nullptr && pCamera != nullptr)
     {
-      pFrameData->m_fSimulationTime = static_cast<float>(pWaterModule->GetFixedSimulationStep().GetSeconds() * pWaterModule->GetSimulationTick());
+      pFrameData->m_fSimulationTime = static_cast<float>(pWaterModule->GetFixedSimulationStep().GetSeconds() * pFrameData->m_uiSimulationTick);
       plWaterSurfaceQuery query;
       query.m_vPosition = pCamera->GetPosition();
       query.m_fMaxVerticalDistance = 10000.0f;
