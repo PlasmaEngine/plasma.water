@@ -11,6 +11,7 @@
 #include <RendererFoundation/Resources/Buffer.h>
 #include <RendererFoundation/Resources/ResourceFormats.h>
 #include <RendererFoundation/Resources/Texture.h>
+#include <WaterPlugin/Rendering/WaterBowWake.h>
 #include <WaterPlugin/Rendering/WaterFrameData.h>
 #include <WaterPlugin/Rendering/WaterGpuSimulation.h>
 #include <WaterPlugin/Rendering/WaterSpectrum.h>
@@ -35,10 +36,16 @@ static plCVarFloat cvar_WaterInteractionImpulseGain("Water.Interaction.ImpulseGa
 // Wake/continuous events arrive as a ~30 Hz STREAM from every moving interactor - their per-event gain must be
 // far below the splash gain or the stream's combined amplitude drowns everything.
 static plCVarFloat cvar_WaterInteractionWakeGain("Water.Interaction.WakeGain", 1.0f, plCVarFlags::Default, "Scales movement-wake ringlet amplitude (per event of the ~30 Hz stream). Clamped to [0, 20].");
+static plCVarFloat cvar_WaterInteractionBowWakeGain("Water.Interaction.BowWakeGain", 1.0f, plCVarFlags::Default, "Scales the height of bow wakes. Clamped to [0, 20].");
 
 namespace
 {
   constexpr float s_fInteractionAtlasWorldSize = 100.0f;
+  /// Bow wakes reach into the window from outside of it.
+  constexpr float s_fBowWakeAdmissionRange = 100.0f;
+  /// A bow wake event stands for the way between two events, a ring of the 30 Hz stream for a few times less. This makes
+  /// up for it on tiers that draw bow wakes as rings.
+  constexpr float s_fBowWakeRingStrength = 8.0f;
 
   float WrapInteractionCoordinate(float fWorldCoordinate)
   {
@@ -248,6 +255,9 @@ bool plWaterGpuSimulation::Initialize(const plWaterQualitySettings& quality)
   interactionTileDesc.m_ResourceAccess.m_bImmutable = false;
   m_hInteractionTileBuffer = pDevice->CreateBuffer(interactionTileDesc);
 
+  if (quality.m_uiBowWakeEventBudget > 0 && !m_hInteraction.IsInvalidated() && !CreateBowWakeResources())
+    m_Quality.m_uiBowWakeEventBudget = 0;
+
   m_bInitialized = !m_hProfileBuffer.IsInvalidated() && !m_hInteractionBuffer.IsInvalidated() &&
                    !m_hInteractionTileBuffer.IsInvalidated() && !m_hInteraction.IsInvalidated();
   // Newly allocated textures are undefined. Force one zero-event dispatch before allowing the idle fast path.
@@ -271,13 +281,14 @@ void plWaterGpuSimulation::Deinitialize()
   m_hInteractionShader.Invalidate();
   for (ScaleCache& cache : m_ScaleCache)
     cache = ScaleCache();
-  m_LiveInteractions.Clear();
+  ClearInteractions();
   m_uiLastAppliedSequence = 0;
   m_TotalTime = plTime::MakeZero();
   m_uiSimulationTick = 0;
   m_LastExecuteWorldTime = plTime::MakeZero();
   m_bHaveSimulationMode = false;
   m_uiCurrentEventCount = 0;
+  m_uiCurrentBowWakeCount = 0;
   m_bSpectrumValid = false;
   m_bInteractionAtlasContainsData = false;
   m_bActiveInteractionBoundsValid = false;
@@ -312,6 +323,58 @@ void plWaterGpuSimulation::DestroyResources()
   plMemoryUtils::ZeroFillArray(m_uiPhaseStepKeys);
   m_hInteractionBuffer.Invalidate();
   m_hInteractionTileBuffer.Invalidate();
+  DestroyBowWakeResources();
+}
+
+bool plWaterGpuSimulation::CreateBowWakeResources()
+{
+  plGALDevice* pDevice = plGALDevice::GetDefaultDevice();
+
+  plDynamicArray<plFloat16Vec2> texels;
+  plWaterBowWake::GetTexels(texels);
+  plGALTextureCreationDescription kernelDesc;
+  kernelDesc.m_uiWidth = plWaterBowWake::s_uiRadii;
+  kernelDesc.m_uiHeight = plWaterBowWake::s_uiTimes;
+  kernelDesc.m_Format = plGALResourceFormat::RGHalf;
+  kernelDesc.m_bAllowShaderResourceView = true;
+  kernelDesc.m_ResourceAccess.m_bImmutable = true;
+  plGALSystemMemoryDescription kernelData;
+  kernelData.m_pData = plConstByteBlobPtr(reinterpret_cast<const plUInt8*>(texels.GetData()), texels.GetCount() * sizeof(plFloat16Vec2));
+  kernelData.m_uiRowPitch = plWaterBowWake::s_uiRadii * sizeof(plFloat16Vec2);
+  kernelData.m_uiSlicePitch = texels.GetCount() * sizeof(plFloat16Vec2);
+  m_hBowWakeKernel = pDevice->CreateTexture(kernelDesc, plMakeArrayPtr(&kernelData, 1));
+
+  plGALBufferCreationDescription eventDesc;
+  eventDesc.m_uiStructSize = sizeof(plWaterGpuBowWake);
+  eventDesc.m_uiTotalSize = m_Quality.m_uiBowWakeEventBudget * eventDesc.m_uiStructSize;
+  eventDesc.m_BufferFlags = plGALBufferUsageFlags::StructuredBuffer | plGALBufferUsageFlags::ShaderResource;
+  eventDesc.m_ResourceAccess.m_bImmutable = false;
+  m_hBowWakeBuffer = pDevice->CreateBuffer(eventDesc);
+
+  plGALBufferCreationDescription tileDesc = eventDesc;
+  tileDesc.m_uiStructSize = sizeof(plUInt32);
+  tileDesc.m_uiTotalSize = plMath::Square(WATER_INTERACTION_TILE_COUNT) * (1 + WATER_BOW_WAKE_EVENTS_PER_TILE) * tileDesc.m_uiStructSize;
+  m_hBowWakeTileBuffer = pDevice->CreateBuffer(tileDesc);
+
+  if (!m_hBowWakeKernel.IsInvalidated() && !m_hBowWakeBuffer.IsInvalidated() && !m_hBowWakeTileBuffer.IsInvalidated())
+    return true;
+
+  DestroyBowWakeResources();
+  return false;
+}
+
+void plWaterGpuSimulation::DestroyBowWakeResources()
+{
+  plGALDevice* pDevice = plGALDevice::GetDefaultDevice();
+  if (!m_hBowWakeKernel.IsInvalidated())
+    pDevice->DestroyTexture(m_hBowWakeKernel);
+  if (!m_hBowWakeBuffer.IsInvalidated())
+    pDevice->DestroyBuffer(m_hBowWakeBuffer);
+  if (!m_hBowWakeTileBuffer.IsInvalidated())
+    pDevice->DestroyBuffer(m_hBowWakeTileBuffer);
+  m_hBowWakeKernel.Invalidate();
+  m_hBowWakeBuffer.Invalidate();
+  m_hBowWakeTileBuffer.Invalidate();
 }
 
 plUInt32 plWaterGpuSimulation::RegisterSpectrumProfile(const plWaterProfileResourceDescriptor& profile, plUInt32 uiPreferredSlot)
@@ -372,13 +435,7 @@ void plWaterGpuSimulation::QueueInteractions(plArrayPtr<const plWaterInteraction
   const plUInt32 uiBudget = plMath::Max<plUInt32>(m_Quality.m_uiInteractionEventBudget, 1u);
   for (const plWaterInteraction& interaction : interactions)
   {
-    LiveInteraction& live = m_LiveInteractions.ExpandAndGetRef();
-    live.m_vPosition = interaction.m_vPosition;
-    live.m_vDirection = interaction.m_vDirection;
-    live.m_fRadius = interaction.m_fRadius;
-    live.m_fStrength = interaction.m_fStrength;
-    live.m_uiType = static_cast<plUInt32>(interaction.m_Type.GetValue());
-    live.m_fBirthSeconds = static_cast<double>(interaction.m_uiSimulationTick) / 60.0;
+    AdmitInteraction(interaction);
 
     // Prefer fresh impulses under overload. The execution-time path follows the same oldest-first eviction rule.
     while (m_LiveInteractions.GetCount() > uiBudget)
@@ -387,6 +444,96 @@ void plWaterGpuSimulation::QueueInteractions(plArrayPtr<const plWaterInteraction
       ++m_uiDroppedInteractions;
     }
   }
+}
+
+void plWaterGpuSimulation::AdmitInteraction(const plWaterInteraction& interaction)
+{
+  const bool bBowWake = interaction.m_Type == plWaterInteractionType::BowWake;
+  LiveInteraction& live = bBowWake && HasBowWakes() ? m_LiveBowWakes.ExpandAndGetRef() : m_LiveInteractions.ExpandAndGetRef();
+  live.m_vPosition = interaction.m_vPosition;
+  live.m_vDirection = interaction.m_vDirection;
+  live.m_fRadius = interaction.m_fRadius;
+  live.m_fStrength = interaction.m_fStrength;
+  live.m_uiType = static_cast<plUInt32>(interaction.m_Type.GetValue());
+  live.m_fBirthSeconds = static_cast<double>(interaction.m_uiSimulationTick) / 60.0;
+
+  if (bBowWake && !HasBowWakes())
+  {
+    live.m_uiType = static_cast<plUInt32>(plWaterInteractionType::Wake);
+    live.m_fStrength *= s_fBowWakeRingStrength;
+  }
+}
+
+void plWaterGpuSimulation::ClearInteractions()
+{
+  m_LiveInteractions.Clear();
+  m_LiveBowWakes.Clear();
+}
+
+void plWaterGpuSimulation::ExtendInteractionBounds(const plVec4& vBounds)
+{
+  if (!m_bActiveInteractionBoundsValid)
+  {
+    m_vActiveInteractionBounds = vBounds;
+    m_bActiveInteractionBoundsValid = true;
+    return;
+  }
+
+  m_vActiveInteractionBounds.x = plMath::Min(m_vActiveInteractionBounds.x, vBounds.x);
+  m_vActiveInteractionBounds.y = plMath::Min(m_vActiveInteractionBounds.y, vBounds.y);
+  m_vActiveInteractionBounds.z = plMath::Max(m_vActiveInteractionBounds.z, vBounds.z);
+  m_vActiveInteractionBounds.w = plMath::Max(m_vActiveInteractionBounds.w, vBounds.w);
+}
+
+void plWaterGpuSimulation::UploadBowWakes(const plRenderGraphContext& ctx, plRenderGraphBufferHandle hEvents, plRenderGraphBufferHandle hTiles)
+{
+  m_uiCurrentBowWakeCount = 0;
+  if (m_LiveBowWakes.IsEmpty())
+    return;
+
+  const plUInt32 uiBudget = m_Quality.m_uiBowWakeEventBudget;
+  const float fGain = plMath::Clamp<float>(cvar_WaterInteractionBowWakeGain, 0.0f, 20.0f);
+  const double fNow = m_TotalTime.GetSeconds();
+
+  for (plUInt32 i = m_LiveBowWakes.GetCount(); i-- > 0;)
+  {
+    const LiveInteraction& live = m_LiveBowWakes[i];
+    if (fNow - live.m_fBirthSeconds > plWaterBowWake::GetLifetime(plWaterBowWake::GetWidth(live.m_fRadius, m_Quality.m_uiInteractionAtlasSize)))
+      m_LiveBowWakes.RemoveAtAndCopy(i);
+  }
+  while (m_LiveBowWakes.GetCount() > uiBudget)
+  {
+    m_LiveBowWakes.RemoveAtAndCopy(0);
+    ++m_uiDroppedInteractions;
+  }
+  if (m_LiveBowWakes.IsEmpty())
+    return;
+
+  plDynamicArray<plWaterGpuBowWake> events;
+  events.SetCount(m_LiveBowWakes.GetCount());
+  for (plUInt32 i = 0; i < events.GetCount(); ++i)
+  {
+    const LiveInteraction& live = m_LiveBowWakes[i];
+    // Close to the budget, the oldest events fade out instead of being cut off.
+    const float fRank = static_cast<float>(events.GetCount() - 1 - i) / static_cast<float>(uiBudget);
+    const float fBudgetFade = plMath::Saturate((1.0f - fRank) * 4.0f);
+    const float fAge = plMath::Max(static_cast<float>(fNow - live.m_fBirthSeconds), 0.0f);
+    plWaterBowWake::MakeEvent(live.m_vPosition.GetAsVec2(), live.m_fRadius, live.m_fStrength * fGain * fBudgetFade, fAge, m_Quality.m_uiInteractionAtlasSize, events[i]);
+
+    const plVec2 vPosition = live.m_vPosition.GetAsVec2();
+    const plVec2 vReach(plWaterBowWake::GetReach(events[i]));
+    const plVec2 vWindow(0.5f * s_fInteractionAtlasWorldSize);
+    const plVec2 vMin = (vPosition - vReach).CompMax(m_vInteractionAnchor - vWindow);
+    const plVec2 vMax = (vPosition + vReach).CompMin(m_vInteractionAnchor + vWindow);
+    if (vMin.x < vMax.x && vMin.y < vMax.y)
+      ExtendInteractionBounds(plVec4(vMin.x, vMin.y, vMax.x, vMax.y));
+  }
+
+  plDynamicArray<plUInt32> tiles;
+  plWaterBowWake::BuildTiles(events, m_vInteractionAnchor, tiles);
+  ctx.GetCommandEncoder()->UpdateBuffer(ctx.ResolveBuffer(hEvents), 0, events.GetByteArrayPtr(), plGALUpdateMode::AheadOfTime);
+  ctx.GetCommandEncoder()->UpdateBuffer(ctx.ResolveBuffer(hTiles), 0, tiles.GetByteArrayPtr(), plGALUpdateMode::AheadOfTime);
+  m_uiCurrentBowWakeCount = events.GetCount();
 }
 
 void plWaterGpuSimulation::AddRenderPasses(plRenderGraph& ref_graph, plRenderPipeline* pPipeline, plDelegate<void()> profileRefreshCallback)
@@ -401,6 +548,14 @@ void plWaterGpuSimulation::AddRenderPasses(plRenderGraph& ref_graph, plRenderPip
   plRenderGraphBufferHandle hPhaseStepBuffer;
   if (bSpectrum)
     hPhaseStepBuffer = ref_graph.ImportBuffer(m_hPhaseStepBuffer);
+  const bool bBowWakes = HasBowWakes();
+  plRenderGraphBufferHandle hBowWakeBuffer;
+  plRenderGraphBufferHandle hBowWakeTileBuffer;
+  if (bBowWakes)
+  {
+    hBowWakeBuffer = ref_graph.ImportBuffer(m_hBowWakeBuffer);
+    hBowWakeTileBuffer = ref_graph.ImportBuffer(m_hBowWakeTileBuffer);
+  }
 
   // This pass executes every frame even when the render-graph structure is cached. It derives fixed-step count and
   // consumes the current immutable frame snapshot at execution time; interactions therefore cannot get frozen into
@@ -412,8 +567,13 @@ void plWaterGpuSimulation::AddRenderPasses(plRenderGraph& ref_graph, plRenderPip
       pass.WriteBuffer(hPhaseStepBuffer, plGALResourceState::CopyDestination);
     pass.WriteBuffer(hInteractionBuffer, plGALResourceState::CopyDestination);
     pass.WriteBuffer(hInteractionTileBuffer, plGALResourceState::CopyDestination);
+    if (bBowWakes)
+    {
+      pass.WriteBuffer(hBowWakeBuffer, plGALResourceState::CopyDestination);
+      pass.WriteBuffer(hBowWakeTileBuffer, plGALResourceState::CopyDestination);
+    }
     pass.HasSideEffects();
-    pass.SetExecuteCallback([this, pPipeline, bSpectrum, hProfileBuffer, hPhaseStepBuffer, hInteractionBuffer, hInteractionTileBuffer, profileRefreshCallback](const plRenderGraphContext& ctx) {
+    pass.SetExecuteCallback([this, pPipeline, bSpectrum, bBowWakes, hProfileBuffer, hPhaseStepBuffer, hInteractionBuffer, hInteractionTileBuffer, hBowWakeBuffer, hBowWakeTileBuffer, profileRefreshCallback](const plRenderGraphContext& ctx) {
       // Visible water/profile sets can change while the render graph remains cached. Refresh the owner's
       // registration and profile-to-slot mapping immediately before rebuilding the upload payload.
       if (profileRefreshCallback.IsValid())
@@ -431,7 +591,7 @@ void plWaterGpuSimulation::AddRenderPasses(plRenderGraph& ref_graph, plRenderPip
           // Edit/simulate transitions are epochs: live rings belong to the previous session.
           m_bHaveSimulationMode = true;
           m_bLastSimulationMode = pFrameData->m_bWorldSimulationEnabled;
-          m_LiveInteractions.Clear();
+          ClearInteractions();
           m_LastExecuteWorldTime = plTime::MakeZero();
         }
       }
@@ -449,7 +609,7 @@ void plWaterGpuSimulation::AddRenderPasses(plRenderGraph& ref_graph, plRenderPip
       // rings belong to the previous session's clock, so they are dropped rather than aged with garbage.
       if (!m_LastExecuteWorldTime.IsZero() && worldTime < m_LastExecuteWorldTime)
       {
-        m_LiveInteractions.Clear();
+        ClearInteractions();
       }
       m_LastExecuteWorldTime = worldTime;
       m_TotalTime = worldTime;
@@ -483,8 +643,10 @@ void plWaterGpuSimulation::AddRenderPasses(plRenderGraph& ref_graph, plRenderPip
 
           // The atlas wraps world space with a 100 m period; only the window around the camera anchor is
           // valid. Events outside it would alias phantom ripples into the visible region.
-          if (plMath::Max(plMath::Abs(interaction.m_vPosition.x - m_vInteractionAnchor.x),
-                plMath::Abs(interaction.m_vPosition.y - m_vInteractionAnchor.y)) > 50.0f)
+          const float fAnchorDistance = plMath::Max(plMath::Abs(interaction.m_vPosition.x - m_vInteractionAnchor.x),
+            plMath::Abs(interaction.m_vPosition.y - m_vInteractionAnchor.y));
+          const bool bDrawnAsBowWake = bBowWakes && interaction.m_Type == plWaterInteractionType::BowWake;
+          if (fAnchorDistance > (bDrawnAsBowWake ? s_fBowWakeAdmissionRange : 0.5f * s_fInteractionAtlasWorldSize))
           {
             ++m_uiDroppedInteractions;
             // Dropped ripples are otherwise invisible - say why, but only for the view the user watches and
@@ -504,16 +666,10 @@ void plWaterGpuSimulation::AddRenderPasses(plRenderGraph& ref_graph, plRenderPip
           const double fBirthSeconds = static_cast<double>(interaction.m_uiSimulationTick) / 60.0;
           // Late deliveries (freshly opened views, cursor resyncs, paused sims) past the ring's lifetime
           // would spawn already-dead rings - consume them silently.
-          if (m_TotalTime.GetSeconds() - fBirthSeconds > GetLifetime(uiType))
+          if (!bDrawnAsBowWake && m_TotalTime.GetSeconds() - fBirthSeconds > GetLifetime(uiType))
             continue;
 
-          LiveInteraction& live = m_LiveInteractions.ExpandAndGetRef();
-          live.m_vPosition = interaction.m_vPosition;
-          live.m_vDirection = interaction.m_vDirection;
-          live.m_fRadius = interaction.m_fRadius;
-          live.m_fStrength = interaction.m_fStrength;
-          live.m_uiType = uiType;
-          live.m_fBirthSeconds = fBirthSeconds;
+          AdmitInteraction(interaction);
         }
 
       }
@@ -537,20 +693,8 @@ void plWaterGpuSimulation::AddRenderPasses(plRenderGraph& ref_graph, plRenderPip
       {
         const float fAge = plMath::Max(static_cast<float>(m_TotalTime.GetSeconds() - live.m_fBirthSeconds), 0.0f);
         const float fOuterRadius = live.m_fRadius + fPropagationSpeed * fAge + plMath::Max(live.m_fRadius * 0.5f, fMinimumRingWidth) * 4.0f;
-        const plVec4 bounds(live.m_vPosition.x - fOuterRadius, live.m_vPosition.y - fOuterRadius,
-          live.m_vPosition.x + fOuterRadius, live.m_vPosition.y + fOuterRadius);
-        if (!m_bActiveInteractionBoundsValid)
-        {
-          m_vActiveInteractionBounds = bounds;
-          m_bActiveInteractionBoundsValid = true;
-        }
-        else
-        {
-          m_vActiveInteractionBounds.x = plMath::Min(m_vActiveInteractionBounds.x, bounds.x);
-          m_vActiveInteractionBounds.y = plMath::Min(m_vActiveInteractionBounds.y, bounds.y);
-          m_vActiveInteractionBounds.z = plMath::Max(m_vActiveInteractionBounds.z, bounds.z);
-          m_vActiveInteractionBounds.w = plMath::Max(m_vActiveInteractionBounds.w, bounds.w);
-        }
+        ExtendInteractionBounds(plVec4(live.m_vPosition.x - fOuterRadius, live.m_vPosition.y - fOuterRadius,
+          live.m_vPosition.x + fOuterRadius, live.m_vPosition.y + fOuterRadius));
       }
 
       // Upload the WHOLE live list every frame with fresh ages - the atlas is a pure function of this data.
@@ -612,6 +756,8 @@ void plWaterGpuSimulation::AddRenderPasses(plRenderGraph& ref_graph, plRenderPip
           plArrayPtr<const plUInt8>(reinterpret_cast<const plUInt8*>(gpuInteractionTiles.GetData()), gpuInteractionTiles.GetCount() * sizeof(plVec4U32)),
           plGALUpdateMode::AheadOfTime);
       }
+      if (bBowWakes)
+        UploadBowWakes(ctx, hBowWakeBuffer, hBowWakeTileBuffer);
     });
   }
 
@@ -763,12 +909,18 @@ void plWaterGpuSimulation::AddRenderPasses(plRenderGraph& ref_graph, plRenderPip
     auto pass = ref_graph.AddComputePass("Water Interaction Ripples");
     pass.ReadBuffer(hInteractionBuffer, plGALResourceState::ComputeShaderRead);
     pass.ReadBuffer(hInteractionTileBuffer, plGALResourceState::ComputeShaderRead);
+    if (bBowWakes)
+    {
+      pass.ReadBuffer(hBowWakeBuffer, plGALResourceState::ComputeShaderRead);
+      pass.ReadBuffer(hBowWakeTileBuffer, plGALResourceState::ComputeShaderRead);
+    }
     pass.WriteTexture(hAtlas, {}, plGALResourceState::UnorderedAccessWrite);
     pass.HasSideEffects();
-    pass.SetExecuteCallback([this, hInteractionBuffer, hInteractionTileBuffer, hAtlas](const plRenderGraphContext& ctx) {
+    pass.SetExecuteCallback([this, hInteractionBuffer, hInteractionTileBuffer, hBowWakeBuffer, hBowWakeTileBuffer, hAtlas](const plRenderGraphContext& ctx) {
       // A stateless atlas only needs work while events are alive, plus one final dispatch to erase their data.
       // This also guarantees a newly allocated (undefined) atlas is cleared before its first sample.
-      if (m_uiCurrentEventCount == 0 && !m_bInteractionAtlasContainsData)
+      const bool bDrawBowWakes = m_uiCurrentBowWakeCount > 0;
+      if (m_uiCurrentEventCount == 0 && !bDrawBowWakes && !m_bInteractionAtlasContainsData)
         return;
 
       plWaterSimulationStepConstants stepConstants;
@@ -778,20 +930,31 @@ void plWaterGpuSimulation::AddRenderPasses(plRenderGraph& ref_graph, plRenderPip
         plMath::Max<float>(cvar_WaterInteractionPropagationSpeed, 0.0f),
         plMath::Clamp<float>(cvar_WaterInteractionRingLifetime, 0.5f, 10.0f),
         static_cast<float>(plMath::Clamp<plUInt32>(m_Quality.m_uiInteractionEventsPerTile, 1u, WATER_MAX_INTERACTIONS_PER_TILE)));
+      stepConstants.WaterSimWindow = plVec4(m_vInteractionAnchor.x, m_vInteractionAnchor.y, 0.0f, 0.0f);
 
       const plRenderViewContext& renderViewContext = *ctx.GetUserData<plRenderViewContext>();
       plRenderContext* pContext = renderViewContext.m_pRenderContext;
       pContext->SetPushConstants("plWaterSimulationStepConstants", stepConstants);
+      if (bDrawBowWakes)
+        pContext->SetShaderPermutationVariable("WATER_BOW_WAKES", "TRUE");
+      else
+        pContext->SetShaderPermutationVariable("WATER_BOW_WAKES", "FALSE");
       pContext->BindShader(m_hInteractionShader);
       plBindGroupBuilder& bindGroup = pContext->GetBindGroup();
       bindGroup.BindBuffer("WaterInteractionEvents", ctx.ResolveBuffer(hInteractionBuffer));
       bindGroup.BindBuffer("WaterInteractionTileEvents", ctx.ResolveBuffer(hInteractionTileBuffer));
       bindGroup.BindTexture("WaterInteractionOutput", ctx.ResolveTexture(hAtlas));
+      if (bDrawBowWakes)
+      {
+        bindGroup.BindBuffer("WaterBowWakeEvents", ctx.ResolveBuffer(hBowWakeBuffer));
+        bindGroup.BindBuffer("WaterBowWakeTiles", ctx.ResolveBuffer(hBowWakeTileBuffer));
+        bindGroup.BindTexture("WaterBowWakeKernel", m_hBowWakeKernel);
+      }
       const plResult dispatchResult = pContext->Dispatch(
         (m_Quality.m_uiInteractionAtlasSize + WATER_SIMULATION_THREAD_GROUP_SIZE - 1) / WATER_SIMULATION_THREAD_GROUP_SIZE,
         (m_Quality.m_uiInteractionAtlasSize + WATER_SIMULATION_THREAD_GROUP_SIZE - 1) / WATER_SIMULATION_THREAD_GROUP_SIZE, 1);
       if (dispatchResult.Succeeded())
-        m_bInteractionAtlasContainsData = m_uiCurrentEventCount > 0;
+        m_bInteractionAtlasContainsData = m_uiCurrentEventCount > 0 || bDrawBowWakes;
     });
   }
 }

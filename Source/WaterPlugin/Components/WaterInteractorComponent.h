@@ -6,6 +6,8 @@
 #include <GameEngine/Interfaces/WaterWorldModule.h>
 #include <WaterPlugin/WaterPluginDLL.h>
 
+class plWaterWorldModule;
+
 /// \brief Sent when an interactor crosses into a water body.
 struct PL_WATER_DLL plMsgWaterEnter : public plEventMessage
 {
@@ -91,6 +93,8 @@ public:
 private:
   friend class plWaterInteractorComponentManager;
   void UpdateInteraction(plTime deltaTime);
+  /// Leaves bow wake events at even distances along the way since the last update.
+  void EmitBowWake(plWaterWorldModule& ref_module, const plWaterInteraction& source, const plVec3& vFrom, const plVec3& vTo, plTime deltaTime);
 
 protected:
   virtual void OnActivated() override;
@@ -118,4 +122,5 @@ private:
   plUInt32 m_uiSourceSequence = 0;
   bool m_bHasLastPosition = false;
   bool m_bIsInWater = false;
+  float m_fBowWakeDistance = 0.0f; ///< Way since the last bow wake event.
 };

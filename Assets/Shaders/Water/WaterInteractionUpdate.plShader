@@ -3,6 +3,8 @@ ALL
 
 [PERMUTATIONS]
 
+WATER_BOW_WAKES
+
 [COMPUTESHADER]
 
 #include <Shaders/Common/Common.h>
@@ -14,6 +16,51 @@ StructuredBuffer<plWaterGpuInteraction> WaterInteractionEvents;
 // spatial index from the visible annuli every frame, avoiding an atlas-wide scan of every live interaction.
 StructuredBuffer<uint4> WaterInteractionTileEvents;
 RWTexture2DArray<float4> WaterInteractionOutput;
+
+#if WATER_BOW_WAKES
+StructuredBuffer<plWaterGpuBowWake> WaterBowWakeEvents;
+// One entry per tile (first index times 64 plus the count), then the event indices of all tiles.
+StructuredBuffer<uint> WaterBowWakeTiles;
+Texture2D<float2> WaterBowWakeKernel;
+
+// The rings of a moving hull. See plWaterBowWake.
+void AddBowWakes(float2 uv, uint tileIndex, inout float height, inout float2 slope, inout float contact)
+{
+  const uint tileRange = WaterBowWakeTiles[tileIndex];
+  const uint count = tileRange & 63u;
+  if (count == 0u)
+    return;
+
+  // Unlike the rings above, these reach far enough to wrap around the atlas. So each texel stands for one place, the
+  // copy inside the window, and the wake fades out before the window's edge.
+  const float2 window = GET_PUSH_CONSTANT(plWaterSimulationStepConstants, WaterSimWindow).xy;
+  float2 fromCenter = (uv - 0.5) * 100.0 - window;
+  fromCenter -= round(fromCenter * 0.01) * 100.0;
+  const float2 position = window + fromCenter;
+  const float edgeFade = 1.0 - smoothstep(40.0, 49.0, max(abs(fromCenter.x), abs(fromCenter.y)));
+
+  float3 heightGradient = 0.0;
+  const uint first = tileRange >> 6u;
+  [loop]
+  for (uint i = 0u; i < count; ++i)
+  {
+    const plWaterGpuBowWake wake = WaterBowWakeEvents[WaterBowWakeTiles[first + i]];
+    const float2 delta = position - wake.PositionWidthTime.xy;
+    const float r = length(delta);
+    const float width = wake.PositionWidthTime.z;
+    const float2 cell = float2(saturate(r / (width * WATER_BOW_WAKE_RANGE)), wake.PositionWidthTime.w);
+    const float2 tableSize = float2(WATER_BOW_WAKE_RADII, WATER_BOW_WAKE_TIMES);
+    const float2 ring = WaterBowWakeKernel.SampleLevel(LinearClampSampler, (cell * (tableSize - 1.0) + 0.5) / tableSize, 0) * wake.AmplitudeContact.x;
+    heightGradient += float3(ring.x, delta * (ring.y / (width * max(r, 1e-4))));
+
+    const float contactRadius = max(wake.AmplitudeContact.y, 0.1);
+    contact = max(contact, wake.AmplitudeContact.z * (1.0 - smoothstep(0.25 * contactRadius, 1.5 * contactRadius, r)));
+  }
+
+  height += heightGradient.x * edgeFade;
+  slope += heightGradient.yz * (edgeFade * (100.0 / 512.0));
+}
+#endif
 
 // The atlas is NOT an integrated wave field: it is redrawn every dispatch as a pure function of the live event
 // list (wave particles). Each event is one analytic ring that grows at the propagation speed and weakens with
@@ -93,6 +140,10 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
     const float2 radialDir = r > 1e-4 ? normalize(delta) : float2(0.0, 0.0);
     slope += radialDir * (dhdr * (100.0 / 512.0));
   }
+
+#if WATER_BOW_WAKES
+  AddBowWakes(uv, tile.y * tileCount + tile.x, height, slope, contact);
+#endif
 
   WaterInteractionOutput[uint3(pixel, 0)] = float4(height, contact, slope);
 }

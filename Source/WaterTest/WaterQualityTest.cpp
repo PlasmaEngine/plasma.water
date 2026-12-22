@@ -32,6 +32,7 @@ PL_CREATE_SIMPLE_TEST(Water, Quality)
     PL_TEST_INT(low.m_uiOceanRingCount, 4);
     PL_TEST_INT(low.m_uiInteractionAtlasSize, 512);
     PL_TEST_INT(low.m_uiInteractionEventsPerTile, 4);
+    PL_TEST_INT(low.m_uiBowWakeEventBudget, 0);
     PL_TEST_BOOL(!low.m_bUseSpectrum);
     PL_TEST_BOOL(!low.m_bUseScreenSpaceReflections);
     PL_TEST_BOOL(!low.m_bUseTransmittedCaustics);
@@ -46,6 +47,7 @@ PL_CREATE_SIMPLE_TEST(Water, Quality)
     PL_TEST_INT(balanced.m_uiOceanRingCount, 5);
     PL_TEST_INT(balanced.m_uiInteractionAtlasSize, 512);
     PL_TEST_INT(balanced.m_uiInteractionEventsPerTile, 8);
+    PL_TEST_INT(balanced.m_uiBowWakeEventBudget, 128);
     PL_TEST_BOOL(!balanced.m_bUseScreenSpaceReflections);
     PL_TEST_BOOL(balanced.m_bUseTransmittedCaustics);
     PL_TEST_BOOL(balanced.m_bUseReflectedCaustics);
@@ -60,6 +62,7 @@ PL_CREATE_SIMPLE_TEST(Water, Quality)
     PL_TEST_INT(high.m_uiSpectrumResolution, 128);
     PL_TEST_INT(high.m_uiInteractionAtlasSize, 1024);
     PL_TEST_INT(high.m_uiInteractionEventsPerTile, 12);
+    PL_TEST_INT(high.m_uiBowWakeEventBudget, 256);
     PL_TEST_BOOL(high.m_bUseScreenSpaceReflections);
     PL_TEST_BOOL(high.m_bUseTransmittedCaustics);
     PL_TEST_BOOL(high.m_bUseReflectedCaustics);
@@ -74,6 +77,7 @@ PL_CREATE_SIMPLE_TEST(Water, Quality)
     PL_TEST_INT(ultra.m_uiSpectrumResolution, 256);
     PL_TEST_INT(ultra.m_uiInteractionAtlasSize, 2048);
     PL_TEST_INT(ultra.m_uiInteractionEventsPerTile, 16);
+    PL_TEST_INT(ultra.m_uiBowWakeEventBudget, 512);
     PL_TEST_BOOL(ultra.m_bUseScreenSpaceReflections);
     PL_TEST_FLOAT(ultra.m_fCausticResolutionScale, 1.0f, 0.0f);
     PL_TEST_INT(ultra.m_uiCausticRaySteps, 8);
@@ -98,6 +102,7 @@ PL_CREATE_SIMPLE_TEST(Water, Quality)
     const plWaterQualitySettings noHalfUav = plWaterQualitySettings::Resolve(plWaterQualityTier::High, noHalfUavCapabilities);
     PL_TEST_BOOL(!noHalfUav.m_bUseSpectrum);
     PL_TEST_INT(noHalfUav.m_uiInteractionAtlasSize, 0);
+    PL_TEST_INT(noHalfUav.m_uiBowWakeEventBudget, 0);
     PL_TEST_BOOL(!noHalfUav.m_bUseTransmittedCaustics);
     PL_TEST_BOOL(!noHalfUav.m_bUseReflectedCaustics);
 

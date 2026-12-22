@@ -11,6 +11,12 @@
 #define WATER_INTERACTION_TILE_EVENT_RECORDS ((WATER_MAX_INTERACTIONS_PER_TILE + 3) / 4)
 #define WATER_INTERACTION_TILE_RECORDS (1 + WATER_INTERACTION_TILE_EVENT_RECORDS)
 
+// Table of the bow wake's ring: columns are radii, rows are times, both from zero to WATER_BOW_WAKE_RANGE in units of the event's own width.
+#define WATER_BOW_WAKE_RADII 256
+#define WATER_BOW_WAKE_TIMES 128
+#define WATER_BOW_WAKE_RANGE 56.0
+#define WATER_BOW_WAKE_EVENTS_PER_TILE 48
+
 struct PL_SHADER_STRUCT plWaterGpuSpectrumProfile
 {
   FLOAT4(WindDirectionSpeedAmplitude); // xy: wind direction, z: reserved, w: wave amplitude (m)
@@ -24,6 +30,12 @@ struct PL_SHADER_STRUCT plWaterGpuInteraction
   FLOAT4(PositionRadius);   // xyz world position, w contact radius (m)
   FLOAT4(DirectionStrength); // xyz direction, w strength with gain applied
   UINT4(InteractionParams);  // x unused, y plWaterInteractionType, z age in seconds as float bits, w unused
+};
+
+struct PL_SHADER_STRUCT plWaterGpuBowWake
+{
+  FLOAT4(PositionWidthTime); // xy: world position, z: width of the push (m), w: age as a share of the table's times
+  FLOAT4(AmplitudeContact);  // x: height at the origin of the table (m), y: hull radius (m), z: strength of the contact spot, w: unused
 };
 
 CONSTANT_BUFFER(plWaterSimulationConstants, 5)

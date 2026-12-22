@@ -79,6 +79,10 @@ private:
   plGALBufferHandle m_hPhaseStepBuffer; ///< Phase steps per tick of every matched wave (plWaterSpectrum::ComputePhaseStepTable).
   plGALBufferHandle m_hInteractionBuffer;
   plGALBufferHandle m_hInteractionTileBuffer;
+  /// Bow wakes. Invalid on tiers without them.
+  plGALTextureHandle m_hBowWakeKernel;
+  plGALBufferHandle m_hBowWakeBuffer;
+  plGALBufferHandle m_hBowWakeTileBuffer;
 
   struct ProfileSlot
   {
@@ -114,6 +118,15 @@ private:
     double m_fBirthSeconds = 0.0;
   };
   plDynamicArray<LiveInteraction> m_LiveInteractions;
+  plDynamicArray<LiveInteraction> m_LiveBowWakes;
+
+  bool CreateBowWakeResources();
+  void DestroyBowWakeResources();
+  bool HasBowWakes() const { return !m_hBowWakeTileBuffer.IsInvalidated(); }
+  void AdmitInteraction(const plWaterInteraction& interaction);
+  void ClearInteractions();
+  void ExtendInteractionBounds(const plVec4& vBounds);
+  void UploadBowWakes(const plRenderGraphContext& ctx, plRenderGraphBufferHandle hEvents, plRenderGraphBufferHandle hTiles);
 
   plTime m_TotalTime;
   plUInt64 m_uiSimulationTick = 0;
@@ -125,6 +138,7 @@ private:
   plUInt64 m_uiLastAppliedSequence = 0; ///< Re-delivery guard: highest event sequence already admitted.
   plUInt32 m_uiDroppedInteractions = 0;
   plUInt32 m_uiCurrentEventCount = 0;
+  plUInt32 m_uiCurrentBowWakeCount = 0;
   bool m_bSpectrumValid = false;
   bool m_bInteractionAtlasContainsData = false;
   bool m_bActiveInteractionBoundsValid = false;

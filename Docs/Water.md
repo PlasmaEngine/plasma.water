@@ -201,6 +201,17 @@ Gameplay Waves on. It is off by default.
 What remains is the shortest waves, which the query leaves out: `GetWindWaveResidual` gives their standard deviation.
 Interaction ripples and wakes are never part of a query. Each sea costs about 2 MB and one transform per tick that is asked for.
 
+### Boat wakes
+
+Set a **Water Interactor**'s Interaction Type to **Bow Wake** for a hull. It leaves the V of waves that a boat of that
+Radius and speed makes: wider when slow, narrow and long when fast, and it lasts for up to ten seconds. Use the hull's half
+width as the radius. Strength scales the height, and so does `Water.Interaction.BowWakeGain` for all of them. Entering
+the water still makes a splash ring.
+
+Balanced keeps 128 live wake events, High 256 and Ultra 512. A hull of 1.5 m radius at 8 m/s uses about 80. Near the limit
+the oldest parts fade out first. Low and Android draw the simple rings of the Wake type instead. A wake is drawn within 50 m
+of the view's focus and fades out before that edge. The other interaction types are unchanged.
+
 ## Things that go wrong
 
 - **A river is missing a piece in a tight bend.** It bends more tightly than it is wide. The log names the body and

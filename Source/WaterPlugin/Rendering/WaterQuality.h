@@ -57,4 +57,6 @@ struct PL_WATER_DLL plWaterQualitySettings
   /// Compatibility flag for the underwater post-process. Kept in sync with transmitted caustics by Resolve().
   bool m_bUseUnderwaterCaustics = true;
   bool m_bUseUnderwaterLightShafts = true;
+  /// Live events of bow wakes. With zero they are drawn like the other wakes, as single rings.
+  plUInt16 m_uiBowWakeEventBudget = 256;
 };

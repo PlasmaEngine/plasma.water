@@ -46,6 +46,7 @@ plWaterQualitySettings plWaterQualitySettings::Resolve(plWaterQualityTier::Enum 
       result.m_uiInteractionAtlasSize = 512;
       result.m_uiInteractionEventBudget = 32;
       result.m_uiInteractionEventsPerTile = 4;
+      result.m_uiBowWakeEventBudget = 0;
       result.m_uiCausticRaySteps = 0;
       result.m_uiScreenSpaceReflectionSteps = 0;
       result.m_fCausticResolutionScale = 0.0f;
@@ -65,6 +66,7 @@ plWaterQualitySettings plWaterQualitySettings::Resolve(plWaterQualityTier::Enum 
       result.m_uiInteractionAtlasSize = 512;
       result.m_uiInteractionEventBudget = 64;
       result.m_uiInteractionEventsPerTile = 8;
+      result.m_uiBowWakeEventBudget = 128;
       result.m_uiCausticRaySteps = 4;
       result.m_uiScreenSpaceReflectionSteps = 0;
       result.m_fCausticResolutionScale = 0.5f;
@@ -81,6 +83,7 @@ plWaterQualitySettings plWaterQualitySettings::Resolve(plWaterQualityTier::Enum 
       result.m_uiInteractionAtlasSize = 2048;
       result.m_uiInteractionEventBudget = 512;
       result.m_uiInteractionEventsPerTile = 16;
+      result.m_uiBowWakeEventBudget = 512;
       result.m_uiCausticRaySteps = 8;
       result.m_uiScreenSpaceReflectionSteps = 8;
       result.m_fCausticResolutionScale = 1.0f;
@@ -104,6 +107,7 @@ plWaterQualitySettings plWaterQualitySettings::Resolve(plWaterQualityTier::Enum 
     result.m_uiSpectrumCascadeCount = 0;
     result.m_uiSpectrumResolution = 0;
     result.m_uiInteractionAtlasSize = 0;
+    result.m_uiBowWakeEventBudget = 0;
   }
 
   if (!bComputeSupported || !bHalfTextureRwSupported || !bHalfRenderTargetSupported)
