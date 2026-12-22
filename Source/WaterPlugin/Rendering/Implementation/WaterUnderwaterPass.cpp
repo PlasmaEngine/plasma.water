@@ -25,6 +25,7 @@ PL_BEGIN_DYNAMIC_REFLECTED_TYPE(plWaterUnderwaterPass, 1, plRTTIDefaultAllocator
     PL_MEMBER_PROPERTY("WaterExitDepth", m_PinWaterExitDepth),
     PL_MEMBER_PROPERTY("Output", m_PinOutput),
     PL_ENUM_MEMBER_PROPERTY("Quality", plWaterQualityTier, m_Quality),
+    PL_MEMBER_PROPERTY("PreviewQuality", m_iPreviewQuality)->AddAttributes(new plHiddenAttribute(), new plDefaultValueAttribute(-1)),
     PL_MEMBER_PROPERTY("Density", m_fDensity)->AddAttributes(new plDefaultValueAttribute(0.08f), new plClampValueAttribute(0.0f, 2.0f)),
     PL_MEMBER_PROPERTY("DistortionStrength", m_fDistortionStrength)->AddAttributes(new plDefaultValueAttribute(0.003f), new plClampValueAttribute(0.0f, 0.1f)),
     PL_MEMBER_PROPERTY("CausticIntensity", m_fCausticIntensity)->AddAttributes(new plDefaultValueAttribute(0.35f), new plClampValueAttribute(0.0f, 4.0f)),
@@ -80,7 +81,10 @@ plStatus plWaterUnderwaterPass::AddRenderPasses(const plViewData& viewData, cons
 
   const bool bHasExitDepth = !hWaterExitDepth.IsInvalidated();
   const plRenderGraphTextureHandle hExitDepthOrSceneDepth = bHasExitDepth ? hWaterExitDepth : hDepth;
-  const plWaterQualitySettings quality = plWaterQualitySettings::Resolve(plWaterQualitySettings::SelectTier(*this, m_Quality, viewData), ref_graph.GetDevice()->GetCapabilities());
+  const auto tier = m_iPreviewQuality >= 0 && m_iPreviewQuality <= plWaterQualityTier::Ultra
+                      ? static_cast<plWaterQualityTier::Enum>(m_iPreviewQuality)
+                      : plWaterQualitySettings::SelectTier(*this, m_Quality, viewData);
+  const plWaterQualitySettings quality = plWaterQualitySettings::Resolve(tier, ref_graph.GetDevice()->GetCapabilities());
 
   auto pass = ref_graph.AddGraphicsPass("Water Underwater Composite");
   pass.AddColorTarget(hOutput);

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Foundation/Containers/Map.h>
 #include <RendererCore/Pipeline/Passes/ForwardRenderPass.h>
 #include <RendererCore/RenderGraph/Declarations.h>
 #include <RendererCore/Shader/ConstantBufferStorage.h>
@@ -38,6 +39,7 @@ public:
   /// as fully shadowed, so the water body color cannot rely on the clustered lighting result.
   plVec3 GetMainLightDirection() const { return m_vMainLightDirection; }
   plVec3 GetMainLightColorIntensity() const { return m_vMainLightColorIntensity; }
+  plVec3 GetScatteringLight() const { return m_vScatteringLight; }
 
   /// \brief Texels along one cascade of the wave spectrum, 0 without one.
   plUInt32 GetSpectrumResolution() const { return GetSpectrumLayerCount() > 0 ? m_SimulationQuality.m_uiSpectrumResolution : 0; }
@@ -74,15 +76,19 @@ private:
   plRenderPipelineNodeOutputPin m_PinWaterExitDepth;
 
   plEnum<plWaterQualityTier> m_Quality = plWaterQualityTier::High;
+  plInt32 m_iPreviewQuality = -1; ///< Per-view editor override. Never serialized into a pipeline.
 
   plWaterGpuSimulation m_GpuSimulation;
   plWaterQualitySettings m_SimulationQuality;
   bool m_bSimulationInitialized = false;
-  plStaticArray<plUInt32, plWaterGpuSimulation::MaxSpectrumProfiles> m_GpuProfileIds;
-  plStaticArray<plUInt32, plWaterGpuSimulation::MaxSpectrumProfiles> m_GpuProfileSlots;
+  plHybridArray<plUInt32, plWaterGpuSimulation::MaxSpectrumProfiles> m_GpuProfileIds;
+  plHybridArray<plUInt32, plWaterGpuSimulation::MaxSpectrumProfiles> m_GpuProfileSlots;
+  plUuid m_SlotEpoch;
+  plMap<plUInt32, float> m_AdmissionTimes;
 
   plVec3 m_vMainLightDirection = plVec3(0.0f, 0.0f, 1.0f);
   plVec3 m_vMainLightColorIntensity = plVec3::MakeZero();
+  plVec3 m_vScatteringLight = plVec3::MakeZero();
   plVec4 m_vInteractionWindowParams = plVec4::MakeZero();
   plUInt32 m_uiActiveUnderwaterBodyId = plInvalidIndex;
   plVec4 m_vCausticFieldCenterAndExtent = plVec4::MakeZero();

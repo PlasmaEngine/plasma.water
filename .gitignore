@@ -1,5 +1,6 @@
 # Build output
 Binaries/
+/Bin/Tests/
 Intermediate/
 Output/
 *.obj

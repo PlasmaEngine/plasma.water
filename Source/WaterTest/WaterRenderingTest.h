@@ -137,12 +137,14 @@ private:
   plWaterRenderingTestApplication* m_pOwnApplication = nullptr;
   plInt32 m_iFrame = -1;
   bool m_bPreviousGpuStats = false;
+  bool m_bPreviousWriteDepth = false;
   bool m_bRestoreGpuStats = false;
   plImage m_BaselineImage;
   plImage m_DecayedImage;
   float m_fFirstWakeChangedFraction = 0.0f;
   float m_fStreamChangedFraction = 0.0f;
   plInt32 m_iLifecyclePhase = 0;
+  plTime m_InteractionStart;
   plUInt64 m_uiPhaseStartTick = 0;
   plUInt64 m_uiLastStreamInjectTick = 0;
   plUInt64 m_uiInteractionCursor = 0;

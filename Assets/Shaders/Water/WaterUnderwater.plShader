@@ -21,6 +21,7 @@ CullMode = CullMode_None
 #include <Shaders/Common/Common.h>
 #include <Shaders/Common/GlobalConstants.h>
 #include <Shaders/Water/WaterUnderwaterConstants.h>
+#include <Shaders/Water/WaterScattering.h>
 
 Texture2DArray WaterUnderwaterSceneColor;
 Texture2DArray WaterUnderwaterSceneDepth;
@@ -79,21 +80,12 @@ float4 main(PS_IN input) : SV_Target0
 
   float3 color = SampleUnderwaterScene(distortedUV, eyeIndex);
   const float3 extinction = max(WaterAbsorptionAndDensity.xyz, 0.0) + max(WaterAbsorptionAndDensity.w, 0.0).xxx;
-  const float3 transmittance = exp(-extinction * waterDistance);
+  const float3 transmittance = WaterTransmission(extinction, waterDistance);
   float3 scatterWeight = 1.0 - transmittance;
   if (WaterProfileParams.w > 0.0)
   {
-    // Single scattering beneath a locally level surface. The total sun-to-sample-to-eye path is linear
-    // along the view ray. Integrate its exponential using the shorter endpoint to avoid overflow.
-    const float sunZ = WaterMainLightDirectionAndShaftIntensity.z;
-    const float invSunZ = rcp(max(sunZ, 1.0e-4));
-    const float startPath = WaterCameraParams.x * invSunZ;
-    const float endPath = waterDistance + max(WaterCameraParams.x - viewDirection.z * waterDistance, 0.0) * invSunZ;
-    const float3 delta = extinction * abs(endPath - startPath);
-    // (1 - exp(-x)) / x tends to one for equal paths.
-    const float3 mean = exp(-extinction * min(startPath, endPath)) *
-      lerp(1.0 - 0.5 * min(delta, 0.001), (1.0 - exp(-delta)) / max(delta, 0.001), step(0.001, delta));
-    const float3 sunlight = sunZ > 0.0 ? WaterMainLightColor.rgb * mean * (extinction * waterDistance) : 0.0;
+    const float3 sunlight = WaterSingleScattering(extinction, waterDistance, WaterCameraParams.x,
+      WaterCameraParams.x - viewDirection.z * waterDistance, WaterMainLightDirectionAndShaftIntensity.z, WaterMainLightColor.rgb);
     scatterWeight = lerp(scatterWeight, sunlight, WaterProfileParams.w);
   }
   const float3 scattering = WaterScatteringAndIntensity.xyz * scatterWeight * WaterScatteringAndIntensity.w * max(WaterProfileParams.x, 0.0);

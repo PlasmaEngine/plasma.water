@@ -28,6 +28,7 @@
 // rings: 2D wave fronts leave a filled interior tail (Huygens violation) and any net-volume source grows an
 // unbounded logarithmic height dish. Stateless evaluation has no feedback, so there is nothing to saturate,
 // destabilize, or fail to decay.
+static plCVarBool cvar_WaterFoamDrift("Water.FoamDrift", false, plCVarFlags::Default, "Experimental High tier wind drift. Set before creating the view.");
 static plCVarFloat cvar_WaterInteractionPropagationSpeed("Water.Interaction.PropagationSpeed", 3.0f, plCVarFlags::Default, "Ripple ring growth speed in m/s.");
 static plCVarFloat cvar_WaterInteractionRingLifetime("Water.Interaction.RingLifetime", 3.0f, plCVarFlags::Default, "Seconds a splash ring lives while growing and fading; movement-wake ringlets live 40% of this. Clamped to [0.5, 10].");
 static plCVarFloat cvar_WaterInteractionImpulseGain("Water.Interaction.ImpulseGain", 3.0f, plCVarFlags::Default, "Scales splash ring amplitude (a strength-1 splash crests ~0.15 m at gain 3). Clamped to [0, 20].");
@@ -181,6 +182,9 @@ bool plWaterGpuSimulation::Initialize(const plWaterQualitySettings& quality)
     }
     plGALTextureCreationDescription foamDesc = workDesc;
     foamDesc.m_Format = plGALResourceFormat::RFloat;
+    m_fFoamBank = quality.m_Tier == plWaterQualityTier::High && cvar_WaterFoamDrift ? 1.0f : 0.0f;
+    if (m_fFoamBank != 0.0f)
+      foamDesc.m_uiArraySize *= 2;
     m_hSpectrumFoam = pDevice->CreateTexture(foamDesc);
     m_bFoamHistoryValid = false;
     if (m_hSpectrumSlope.IsInvalidated() || m_hSpectrumFoam.IsInvalidated() || m_hSpectrumFrequency[0].IsInvalidated() || m_hSpectrumFrequency[1].IsInvalidated() ||
@@ -298,6 +302,19 @@ void plWaterGpuSimulation::DestroyResources()
 
 plUInt32 plWaterGpuSimulation::RegisterSpectrumProfile(const plWaterProfileResourceDescriptor& profile, plUInt32 uiPreferredSlot)
 {
+  // Separate body indices may describe the very same periodic field. Share its transform and foam.
+  for (plUInt32 i = 0; i < MaxSpectrumProfiles; ++i)
+  {
+    const auto& other = m_Profiles[i].m_Profile;
+    if (m_Profiles[i].m_bInUse && other.m_uiWaveSeed == profile.m_uiWaveSeed && other.m_SpectrumMode == profile.m_SpectrumMode &&
+        other.m_vWindDirection == profile.m_vWindDirection && other.m_fWaveAmplitude == profile.m_fWaveAmplitude &&
+        other.m_fWaveSteepness == profile.m_fWaveSteepness && other.m_fBaseWavelength == profile.m_fBaseWavelength &&
+        other.m_fFoamCrestThreshold == profile.m_fFoamCrestThreshold && other.m_uiGpuCascadeCount == profile.m_uiGpuCascadeCount &&
+        other.m_bMatchGameplayWaves == profile.m_bMatchGameplayWaves &&
+        (!profile.m_bMatchGameplayWaves || (other.m_fSmallestGpuWavelength == profile.m_fSmallestGpuWavelength && other.m_uiCpuWaveCount == profile.m_uiCpuWaveCount)))
+      return i;
+  }
+
   if (uiPreferredSlot < MaxSpectrumProfiles && !m_Profiles[uiPreferredSlot].m_bInUse)
   {
     m_Profiles[uiPreferredSlot].m_bInUse = true;
@@ -317,7 +334,7 @@ plUInt32 plWaterGpuSimulation::RegisterSpectrumProfile(const plWaterProfileResou
 
   if (!m_bWarnedProfileOverflow)
   {
-    plLog::Warning("Water GPU spectrum supports at most {} simultaneous profiles. Additional profiles use deterministic Gerstner waves.", MaxSpectrumProfiles);
+    plLog::Warning("Water GPU spectrum supports at most {} distinct spectra. Additional profiles retain only their base waves.", MaxSpectrumProfiles);
     m_bWarnedProfileOverflow = true;
   }
   return plInvalidIndex;
@@ -386,8 +403,10 @@ void plWaterGpuSimulation::AddRenderPasses(plRenderGraph& ref_graph, plRenderPip
       if (const plWaterFrameData* pFrameData = pPipeline->GetRenderData().GetFrameData<plWaterFrameData>())
       {
         worldTime = plTime::MakeFromSeconds(pFrameData->m_fSimulationTime);
-        if (!m_bHaveSimulationMode || m_bLastSimulationMode != pFrameData->m_bWorldSimulationEnabled)
+        if (!m_bHaveSimulationMode || m_bLastSimulationMode != pFrameData->m_bWorldSimulationEnabled || m_SimulationEpoch != pFrameData->m_SimulationEpoch)
         {
+          m_SimulationEpoch = pFrameData->m_SimulationEpoch;
+          m_bFoamHistoryValid = false;
           // Edit/simulate transitions are epochs: live rings belong to the previous session.
           m_bHaveSimulationMode = true;
           m_bLastSimulationMode = pFrameData->m_bWorldSimulationEnabled;
@@ -544,9 +563,14 @@ void plWaterGpuSimulation::AddRenderPasses(plRenderGraph& ref_graph, plRenderPip
       for (plUInt32 i = 0; i < MaxSpectrumProfiles; ++i)
       {
         const plWaterProfileResourceDescriptor& profile = m_Profiles[i].m_Profile;
-        gpuProfiles[i].WindDirectionSpeedAmplitude = plVec4(profile.m_vWindDirection.x, profile.m_vWindDirection.y, profile.m_fWindSpeed, profile.m_fWaveAmplitude);
+        // The spectral dispersion is independent of the legacy phase multiplier.
+        gpuProfiles[i].WindDirectionSpeedAmplitude = plVec4(profile.m_vWindDirection.x, profile.m_vWindDirection.y, 0.0f, profile.m_fWaveAmplitude);
         gpuProfiles[i].WaveParams = plVec4(profile.m_fBaseWavelength, profile.m_fWaveSteepness, profile.m_fFoamCrestThreshold, m_Profiles[i].m_bInUse ? GetAmplitudeScale(i) : 0.0f);
         gpuProfiles[i].ProfileParams = plVec4U32(profile.m_uiWaveSeed, static_cast<plUInt32>(profile.m_SpectrumMode.GetValue()), profile.m_uiGpuCascadeCount, m_Profiles[i].m_bInUse ? 1u : 0u);
+        gpuProfiles[i].BandParams = plVec4(profile.m_bMatchGameplayWaves ? profile.m_fSmallestGpuWavelength : 0.0f, 0.0f, 0.0f, 0.0f);
+        // Slot ownership can change between frames and a compacted tail may not be dispatched at all.
+        m_uiPendingKeys[i] = m_Profiles[i].m_bInUse ? plHashingUtils::xxHash64(&gpuProfiles[i], sizeof(plWaterGpuSpectrumProfile)) : 0;
+        gpuProfiles[i].BandParams.y = m_uiHistoryKeys[i] != m_uiPendingKeys[i] ? 1.0f : 0.0f;
       }
 
       // AheadOfTime is REQUIRED here: UpdateBuffer's default mode is TransientConstantBuffer, which is only
@@ -616,11 +640,11 @@ void plWaterGpuSimulation::AddRenderPasses(plRenderGraph& ref_graph, plRenderPip
         const double fSinceLast = (m_TotalTime - m_LastFoamTime).GetSeconds();
         const bool bStartFoam = !m_bFoamHistoryValid || fSinceLast < 0.0;
         m_LastFoamTime = m_TotalTime;
-        m_bFoamHistoryValid = true;
+        m_bFoamHistoryValid = false; // Commit history only after assembly succeeds.
 
         plWaterSimulationConstants* constants = plRenderContext::GetConstantBufferData<plWaterSimulationConstants>(m_hConstants);
         constants->WaterSimulationSize = plVec4U32(uiResolution, uiResolution, uiLayerCount, MaxSpectrumProfiles);
-        constants->WaterSimulationTime = plVec4(static_cast<float>(m_TotalTime.GetSeconds()), static_cast<float>(plMath::Clamp(fSinceLast, 0.0, 30.0)), bStartFoam ? 1.0f : 0.0f, 0.0f);
+        constants->WaterSimulationTime = plVec4(static_cast<float>(m_TotalTime.GetSeconds()), static_cast<float>(plMath::Clamp(fSinceLast, 0.0, 30.0)), bStartFoam ? 1.0f : 0.0f, m_fFoamBank);
         const plRenderViewContext& renderViewContext = *ctx.GetUserData<plRenderViewContext>();
         plRenderContext* pContext = renderViewContext.m_pRenderContext;
         plBindGroupBuilder& bindGroup = pContext->GetBindGroup();
@@ -695,6 +719,9 @@ void plWaterGpuSimulation::AddRenderPasses(plRenderGraph& ref_graph, plRenderPip
         m_bSpectrumValid = pContext->Dispatch(uiGroups, uiGroups, uiLive).Succeeded();
         if (m_bSpectrumValid)
         {
+          plMemoryUtils::Copy(m_uiHistoryKeys, m_uiPendingKeys, MaxSpectrumProfiles);
+          m_fFoamBank = -m_fFoamBank;
+          m_bFoamHistoryValid = true;
           pContext->GetCommandEncoder()->GenerateMipMaps(ctx.ResolveTexture(hDisplacement), {});
           pContext->GetCommandEncoder()->GenerateMipMaps(ctx.ResolveTexture(hSlope), {});
         }
@@ -747,7 +774,8 @@ float plWaterGpuSimulation::GetAmplitudeScale(plUInt32 uiSlot)
   const plWaterProfileResourceDescriptor& profile = m_Profiles[uiSlot].m_Profile;
   const plUInt32 uiCascades = plMath::Min<plUInt32>(profile.m_uiGpuCascadeCount, m_Quality.m_uiSpectrumCascadeCount);
   const float values[] = {profile.m_fWaveAmplitude, profile.m_fBaseWavelength, profile.m_vWindDirection.x, profile.m_vWindDirection.y,
-    static_cast<float>(profile.m_SpectrumMode.GetValue()), static_cast<float>(uiCascades), static_cast<float>(m_Quality.m_uiSpectrumResolution)};
+    static_cast<float>(profile.m_SpectrumMode.GetValue()), static_cast<float>(uiCascades), static_cast<float>(m_Quality.m_uiSpectrumResolution),
+    profile.m_bMatchGameplayWaves ? profile.m_fSmallestGpuWavelength : 0.0f, profile.m_bMatchGameplayWaves ? static_cast<float>(profile.m_uiCpuWaveCount) : 0.0f};
   const plUInt64 uiKey = plHashingUtils::xxHash64(values, sizeof(values), 1);
   ScaleCache& cache = m_ScaleCache[uiSlot];
   if (cache.m_uiKey != uiKey)

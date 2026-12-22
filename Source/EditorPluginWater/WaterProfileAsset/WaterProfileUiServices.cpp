@@ -6,12 +6,13 @@
 #include <ToolsFoundation/Document/Document.h>
 #include <ToolsFoundation/Object/DocumentObjectBase.h>
 #include <ToolsFoundation/Object/DocumentObjectManager.h>
+#include <WaterPlugin/Rendering/WaterSpectrum.h>
 
 // Matches the tier configuration applied by plWaterProfileViewContext::SetQuality and the runtime quality settings.
 const plWaterPreviewQualityTier plWaterProfileUiServices::s_QualityTiers[plWaterProfileUiServices::QualityTierCount] = {
-  {"Mobile", 0, 0, "CPU analytic only"},
-  {"Medium", 2, 128, "FFT half-rate"},
-  {"High", 3, 256, "FFT full-rate"},
+  {"Low", 0, 0, "Analytic only"},
+  {"Balanced", 2, 128, "FFT full-rate"},
+  {"High", 3, 128, "FFT full-rate"},
   {"Ultra", 4, 256, "FFT full-rate"},
 };
 
@@ -41,8 +42,12 @@ plUInt64 plWaterProfileUiServices::GetSpectrumMemoryBytes(plUInt32 uiTier, plUIn
 {
   uiTier = plMath::Min(uiTier, QualityTierCount - 1);
   const plWaterPreviewQualityTier& tier = s_QualityTiers[uiTier];
-  const plUInt64 uiEffectiveCascades = plMath::Min<plUInt64>(uiAuthoredCascades, tier.m_uiMaxCascades);
-  return static_cast<plUInt64>(tier.m_uiResolution) * tier.m_uiResolution * 8ull * uiEffectiveCascades * 2ull;
+  // The simulation reserves four slots at the tier cap even when some layers are idle.
+  PL_IGNORE_UNUSED(uiAuthoredCascades);
+  plUInt64 uiBytes = 68ull * tier.m_uiResolution * tier.m_uiResolution; // four RGBA32F work textures and R32F foam
+  for (plUInt32 size = tier.m_uiResolution; size > 0; size >>= 1)
+    uiBytes += 16ull * size * size; // two mipmapped RGBA16F outputs
+  return uiBytes * 4 * tier.m_uiMaxCascades;
 }
 
 void plWaterProfileUiServices::SetPreviewBodyType(const plDocument* pDocument, plInt32 iBodyType)
@@ -85,7 +90,10 @@ void plWaterProfileUiServices::PropertyMetaStateEventHandler(plPropertyMetaState
       Dim("EnableLakeSpectrum");
       break;
 
-    case 1: // River: everything except the lake spectrum toggle applies.
+    case 1: // River ribbons never request a spectral layer.
+      Dim("GpuCascadeCount");
+      Dim("SmallestGpuWavelength");
+      Dim("SpectrumMode");
       Dim("EnableLakeSpectrum");
       break;
 
@@ -100,26 +108,18 @@ void plWaterProfileUiServices::PropertyMetaStateEventHandler(plPropertyMetaState
   }
 }
 
-void plWaterProfileUiServices::GetCascadeBands(const plWaterProfileResourceDescriptor& profile, plDynamicArray<plVec2>& out_bands)
+void plWaterProfileUiServices::GetCascadeBands(const plWaterProfileResourceDescriptor& profile, plInt32 iBodyMode, plUInt32 uiTier, plDynamicArray<plVec2>& out_bands)
 {
   out_bands.Clear();
-
-  const plUInt32 uiCascades = plMath::Clamp<plUInt32>(profile.m_uiGpuCascadeCount, 0, 4);
-  if (uiCascades == 0)
+  if (iBodyMode == 1 || (iBodyMode == 2 && !profile.m_bEnableLakeSpectrum) || (profile.m_bMatchGameplayWaves && profile.m_uiCpuWaveCount == 1))
     return;
-
-  const float fBase = plMath::Max(profile.m_fBaseWavelength, 0.1f);
-  const float fSmallest = plMath::Clamp(profile.m_fSmallestGpuWavelength, 0.01f, fBase);
-  const float fLogBase = plMath::Log2(fBase);
-  const float fLogSmallest = plMath::Log2(fSmallest);
-
-  for (plUInt32 i = 0; i < uiCascades; ++i)
+  const auto& tier = s_QualityTiers[plMath::Min(uiTier, QualityTierCount - 1)];
+  const plUInt32 uiCascades = plMath::Min<plUInt32>(profile.m_uiGpuCascadeCount, tier.m_uiMaxCascades);
+  for (plUInt32 i = uiCascades; i > 0; --i)
   {
-    const float fT0 = static_cast<float>(i) / uiCascades;
-    const float fT1 = static_cast<float>(i + 1) / uiCascades;
-    const float fMax = plMath::Pow(2.0f, plMath::Lerp(fLogBase, fLogSmallest, fT0));
-    const float fMin = plMath::Pow(2.0f, plMath::Lerp(fLogBase, fLogSmallest, fT1));
-    out_bands.PushBack(plVec2(fMin, fMax));
+    const plVec2 band = plWaterSpectrum::GetCascadeBand(profile, tier.m_uiResolution, i - 1, uiCascades);
+    if (!band.IsZero())
+      out_bands.PushBack(band);
   }
 }
 

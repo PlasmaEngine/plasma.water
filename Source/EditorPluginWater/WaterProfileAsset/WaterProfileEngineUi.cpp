@@ -388,7 +388,7 @@ float plWaterPresetPanel::GetDiffHeight() const
 
 float plWaterPresetPanel::GetFooterHeight(float fWidth) const
 {
-  const float fAll = ToolButtonWidth("Apply Preset...") + ToolButtonWidth("Save As...") + ToolButtonWidth("Reset to Defaults") + 8.0f + 12.0f;
+  const float fAll = ToolButtonWidth("Apply Preset...") + ToolButtonWidth("Save As...") + ToolButtonWidth("Reset") + ToolButtonWidth("Fit clarity") + 24.0f;
   return fAll <= fWidth ? s_fRowHeight : 2.0f * s_fRowHeight - 3.0f;
 }
 
@@ -538,7 +538,11 @@ void plWaterPresetPanel::BuildDocument()
       y += s_fRowHeight - 3.0f;
     }
 
-    ToolButton(pRoot, plRectFloat(x, y, ToolButtonWidth("Reset to Defaults"), ControlHeight), "Reset to Defaults", "Water.Reset");
+    ToolButton(pRoot, plRectFloat(x, y, ToolButtonWidth("Reset"), ControlHeight), "Reset", "Water.Reset");
+    x += ToolButtonWidth("Reset") + 4.0f;
+    ToolButton(pRoot, plRectFloat(x, y, ToolButtonWidth("Fit clarity"), ControlHeight), "Fit clarity", "Water.FitClarity");
+    SetToolTip(board, "Water.Reset", "Reset to defaults.");
+    SetToolTip(board, "Water.FitClarity", "Fit shared extinction to the current shallow tint and reference depth. Undo restores the previous profile.");
 
     SetToolTip(board, "Water.ApplyPreset", "Shows what the selected preset would change before applying.");
     SetToolTip(board, "Water.SaveAs", "Saves the current profile as a project preset (Editor/WaterPresets).");
@@ -691,6 +695,8 @@ void plWaterPresetPanel::OnUiEvent(const plMsgUiEvent& event)
   }
   else if (sId == "Water.Reset" && m_OnReset.IsValid())
     m_OnReset();
+  else if (sId == "Water.FitClarity" && m_OnFitClarity.IsValid())
+    m_OnFitClarity();
   else if (sId == "Water.DiffApply" && m_OnApplyPending.IsValid())
     m_OnApplyPending(false);
   else if (sId == "Water.DiffKeep" && m_OnApplyPending.IsValid())
@@ -1291,7 +1297,7 @@ void plWaterPreviewStatus::SetDepthProfile(const plWaterProfileResourceDescripto
 {
   m_Shallow = profile.m_ShallowColor;
   m_Deep = profile.m_DeepColor;
-  m_vAbsorption = profile.m_vAbsorption;
+  m_vAbsorption = profile.GetSurfaceExtinction();
   m_fRefractionDepth = plMath::Max(profile.m_fRefractionDepth, 0.01f);
   m_bRampDirty = true;
 }
@@ -1776,10 +1782,15 @@ void plWaterDiagnostics::DrawSpectrum()
 
   // log scale around [smallest, largest wavelength of interest]
   float fMaxWavelength = m_Spectrum.m_fBase;
+  for (const auto& band : m_Spectrum.m_CascadeBands)
+    fMaxWavelength = plMath::Max(fMaxWavelength, band.y);
   for (float fWavelength : m_Spectrum.m_CpuWavelengths)
     fMaxWavelength = plMath::Max(fMaxWavelength, fWavelength);
 
-  const float fLogMin = plMath::Log2(plMath::Max(m_Spectrum.m_fSmallest * 0.8f, 0.01f));
+  float fMinWavelength = plMath::Min(m_Spectrum.m_fSmallest, m_Spectrum.m_fBase);
+  for (float fWavelength : m_Spectrum.m_CpuWavelengths)
+    fMinWavelength = plMath::Min(fMinWavelength, fWavelength);
+  const float fLogMin = plMath::Log2(plMath::Max(fMinWavelength * 0.8f, 0.01f));
   const float fLogMax = plMath::Log2(fMaxWavelength * 1.25f);
   const float fLogSpan = plMath::Max(fLogMax - fLogMin, 0.001f);
 

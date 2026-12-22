@@ -42,6 +42,29 @@ PL_CREATE_SIMPLE_TEST(Water, Spectrum)
     }
   }
 
+  PL_TEST_BLOCK(plTestBlock::Enabled, "Only matched spectra enforce the minimum wavelength")
+  {
+    auto profile = makeProfile(plWaterWaveSpectrumMode::Phillips, 0.14f, 12.0f);
+    const double fLegacy = plWaterSpectrum::ComputeUnscaledVariance(profile, 128, 3);
+    profile.m_fSmallestGpuWavelength = 2.0f;
+    PL_TEST_DOUBLE(plWaterSpectrum::ComputeUnscaledVariance(profile, 128, 3), fLegacy, 0.0);
+    PL_TEST_FLOAT(plWaterSpectrum::GetCascadeBand(profile, 128, 0, 3).x, 0.513f, 0.001f);
+    profile.m_bMatchGameplayWaves = true;
+    PL_TEST_FLOAT(plWaterSpectrum::GetCascadeBand(profile, 128, 0, 3).x, 2.0f, 0.0001f);
+    const double fFiltered = plWaterSpectrum::ComputeUnscaledVariance(profile, 128, 3);
+    PL_TEST_BOOL(fFiltered > 0.0 && fFiltered < fLegacy);
+    const float fShare = plWaterSpectrum::GetSpectrumDeviationShare(profile);
+    PL_TEST_BOOL(fShare > 0.42f && fShare < 0.44f);
+    PL_TEST_DOUBLE(plMath::Sqrt(fFiltered) * plWaterSpectrum::ComputeAmplitudeScale(profile, 128, 3), 0.14 * fShare, 0.00001);
+    profile.m_uiCpuWaveCount = 1;
+    PL_TEST_FLOAT(plWaterSpectrum::ComputeAmplitudeScale(profile, 128, 3), 0.0f, 0.0f);
+    profile.m_fSmallestGpuWavelength = 10.0f;
+    PL_TEST_BOOL(plWaterSpectrum::GetCascadeBand(profile, 128, 0, 3).IsZero());
+    PL_TEST_BOOL(plWaterSpectrum::GetCascadeBand(profile, 128, 1, 3).IsZero());
+    PL_TEST_BOOL(!plWaterSpectrum::GetCascadeBand(profile, 128, 2, 3).IsZero());
+    PL_TEST_BOOL(plWaterSpectrum::GetCascadeBand(profile, 0, 0, 0).IsZero());
+  }
+
   PL_TEST_BLOCK(plTestBlock::Enabled, "A profile without waves gets no spectrum")
   {
     plWaterProfileResourceDescriptor profile = makeProfile(plWaterWaveSpectrumMode::JONSWAP, 0.0f, 12.0f);

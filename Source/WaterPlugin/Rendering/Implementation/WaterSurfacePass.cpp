@@ -29,6 +29,7 @@ PL_BEGIN_DYNAMIC_REFLECTED_TYPE(plWaterSurfacePass, 1, plRTTIDefaultAllocator<pl
     PL_MEMBER_PROPERTY("WaterDepth", m_PinWaterDepth),
     PL_MEMBER_PROPERTY("WaterExitDepth", m_PinWaterExitDepth),
     PL_ENUM_MEMBER_PROPERTY("Quality", plWaterQualityTier, m_Quality),
+    PL_MEMBER_PROPERTY("PreviewQuality", m_iPreviewQuality)->AddAttributes(new plHiddenAttribute(), new plDefaultValueAttribute(-1)),
   }
   PL_END_PROPERTIES;
   PL_BEGIN_ATTRIBUTES
@@ -136,7 +137,10 @@ plStatus plWaterSurfacePass::AddRenderPasses(const plViewData& viewData, const p
   const plUInt32 uiHeight = colorDesc.m_uiHeight;
   const plUInt32 uiArraySize = plMath::Max(colorDesc.m_uiArraySize, 1u);
 
-  plWaterQualitySettings quality = plWaterQualitySettings::Resolve(plWaterQualitySettings::SelectTier(*this, m_Quality, viewData), ref_graph.GetDevice()->GetCapabilities());
+  const auto tier = m_iPreviewQuality >= 0 && m_iPreviewQuality <= plWaterQualityTier::Ultra
+                      ? static_cast<plWaterQualityTier::Enum>(m_iPreviewQuality)
+                      : plWaterQualitySettings::SelectTier(*this, m_Quality, viewData);
+  plWaterQualitySettings quality = plWaterQualitySettings::Resolve(tier, ref_graph.GetDevice()->GetCapabilities());
   if (cvar_WaterDebugNoCaustics)
   {
     quality.m_bUseTransmittedCaustics = false;
@@ -210,10 +214,12 @@ plStatus plWaterSurfacePass::AddRenderPasses(const plViewData& viewData, const p
   }
   const plBitflags<plGALShaderStageFlags> profileTableStages = plGALShaderStageFlags::VertexShader | plGALShaderStageFlags::DomainShader | plGALShaderStageFlags::PixelShader;
 
-  // Water attributes are rendered without attaching the potentially multisampled opaque depth. The shader compares
-  // against ResolvedDepth and discards occluded fragments, leaving single-sample attributes suitable for compute.
+  // A draw can cover the same pixel several times as a wave rolls in front of another.
+  // Resolve the nearest surface and volume exit independently, even within a single mesh.
+  const auto hWaterZ = ref_graph.CreateTexture(MakeWaterTextureDesc(colorDesc, uiWidth, uiHeight, plGALResourceFormat::DFloat));
   {
     auto pass = ref_graph.AddGraphicsPass("Water Attributes");
+    pass.AddDepthStencilTarget(hWaterZ).SetClearDepth();
     pass.AddColorTarget(hWaterDepth, {}, plGALRenderTargetLoadOp::Clear);
     pass.SetClearColor(0, plColor::Black);
     pass.ReadTexture(hResolvedDepth, {}, plGALResourceState::ShaderRead, plGALShaderStageFlags::PixelShader);
@@ -251,9 +257,9 @@ plStatus plWaterSurfacePass::AddRenderPasses(const plViewData& viewData, const p
   }
 
   // Finite-volume proxies are rendered separately so they cannot overwrite the top-surface attributes.
-  // Back-to-front water sorting leaves the nearest positive exit as the last value for an underwater camera.
   {
     auto pass = ref_graph.AddGraphicsPass("Water Volume Exit Depth");
+    pass.AddDepthStencilTarget(hWaterZ).SetClearDepth();
     pass.AddColorTarget(hWaterExitDepth, {}, plGALRenderTargetLoadOp::Clear);
     pass.SetClearColor(0, plColor::Black);
     pass.ReadBuffer(hProfileTable, plGALResourceState::ShaderRead, profileTableStages);
@@ -516,13 +522,22 @@ plStatus plWaterSurfacePass::AddRenderPasses(const plViewData& viewData, const p
   if (ref_graph.GetTextureDesc(hDepthStencil).m_SampleCount != colorDesc.m_SampleCount)
     return plStatus(plFmt("WaterSurfacePass: DepthStencil sample count must match the Color target"));
 
+  // Keep per-sample opaque occlusion, but write wave depths only to a private attachment.
+  // Refraction and subsequent passes still need the original scene depth.
+  const auto hSurfaceZ = ref_graph.CreateTexture(ref_graph.GetTextureDesc(hDepthStencil));
+  {
+    auto pass = ref_graph.AddTransferPass("Water Copy Scene Depth");
+    pass.ReadTexture(hDepthStencil, {}, plGALResourceState::CopySource);
+    pass.WriteTexture(hSurfaceZ, {}, plGALResourceState::CopyDestination);
+    pass.SetExecuteCallback([=](const plRenderGraphContext& ctx) {
+      ctx.GetCommandEncoder()->CopyTexture(ctx.ResolveTexture(hSurfaceZ), ctx.ResolveTexture(hDepthStencil));
+    });
+  }
+
   {
     auto pass = ref_graph.AddGraphicsPass("Water Surface");
     pass.AddColorTarget(hColor);
-    // Attach the opaque depth so hardware early-Z rejects occluded water before the pixel shader runs.
-    // The shader renderstate keeps DepthWrite off, so the buffer contents are preserved for later passes.
-    // (A true read-only depth attachment is not supported by the Vulkan backend yet.)
-    pass.AddDepthStencilTarget(hDepthStencil);
+    pass.AddDepthStencilTarget(hSurfaceZ);
     pass.ReadTexture(hSceneColor, {}, plGALResourceState::ShaderRead, plGALShaderStageFlags::PixelShader);
     pass.ReadBuffer(hProfileTable, plGALResourceState::ShaderRead, profileTableStages);
     pass.ReadTexture(hResolvedDepth, {}, plGALResourceState::ShaderRead, plGALShaderStageFlags::PixelShader);
@@ -571,13 +586,19 @@ void plWaterSurfacePass::RefreshGpuSpectrumProfiles()
   if (GetPipeline() == nullptr)
     return;
 
+  const auto* pFrame = GetPipeline()->GetRenderData().GetFrameData<plWaterFrameData>();
+  if (pFrame && m_SlotEpoch != pFrame->m_SimulationEpoch)
+  {
+    m_SlotEpoch = pFrame->m_SimulationEpoch;
+    m_GpuProfileIds.Clear();
+    m_GpuProfileSlots.Clear();
+    m_AdmissionTimes.Clear();
+  }
   if (m_bSimulationInitialized)
     m_GpuSimulation.ClearSpectrumProfiles();
-  m_GpuProfileIds.Clear();
-  m_GpuProfileSlots.Clear();
   m_bHasTransmittedCausticSources = false;
   m_bHasReflectedCausticSources = false;
-  plHybridArray<plUInt32, plWaterGpuSimulation::MaxSpectrumProfiles> registeredProfiles;
+  const plWaterRenderData* candidates[WATER_MAX_PROFILES] = {};
   const plRenderDataBatchList waterBatches = GetPipeline()->GetRenderDataBatchesWithCategory(plWaterRenderData::WaterSurface);
   for (plUInt32 uiBatch = 0; uiBatch < waterBatches.GetBatchCount(); ++uiBatch)
   {
@@ -585,39 +606,51 @@ void plWaterSurfacePass::RefreshGpuSpectrumProfiles()
     {
       m_bHasTransmittedCausticSources |= it->m_fUnderwaterCaustics > 0.0f;
       m_bHasReflectedCausticSources |= it->m_fReflectedCaustics > 0.0f;
-
-      if (!m_bSimulationInitialized || it->m_uiGpuCascadeCount == 0 ||
-          registeredProfiles.GetCount() >= plWaterGpuSimulation::MaxSpectrumProfiles)
-        continue;
-
-      bool bAlreadyRegistered = false;
-      for (plUInt32 uiProfile : registeredProfiles)
-        bAlreadyRegistered |= uiProfile == it->m_uiProfileIndex;
-      if (bAlreadyRegistered)
-        continue;
-
-      plWaterProfileResourceDescriptor profile;
-      profile.m_fWaveAmplitude = it->m_fWaveAmplitude;
-      profile.m_fBaseWavelength = it->m_fWaveLength;
-      profile.m_fWindSpeed = it->m_fWaveSpeed;
-      profile.m_fWaveSteepness = it->m_fChoppiness;
-      profile.m_vWindDirection = it->m_vWindDirection.IsZero() ? plVec2(1.0f, 0.0f) : it->m_vWindDirection.GetNormalized();
-      profile.m_uiWaveSeed = it->m_uiWaveSeed;
-      profile.m_SpectrumMode = static_cast<plWaterWaveSpectrumMode::Enum>(it->m_uiSpectrumMode);
-      profile.m_fSmallestGpuWavelength = plMath::Max(it->m_fSmallestGpuWavelength, 0.01f);
-      profile.m_fFoamCrestThreshold = it->m_fFoamCrestThreshold;
-      profile.m_uiGpuCascadeCount = static_cast<plUInt8>(plMath::Min<plUInt32>(it->m_uiGpuCascadeCount, m_SimulationQuality.m_uiSpectrumCascadeCount));
-      profile.m_uiGpuCascadeResolution = m_SimulationQuality.m_uiSpectrumResolution;
-      // Compact live profiles into the lowest slots so the spectrum pass can trim trailing array layers.
-      const plUInt32 uiGpuSlot = m_GpuSimulation.RegisterSpectrumProfile(profile);
-      if (uiGpuSlot != plInvalidIndex)
-      {
-        m_GpuProfileIds.PushBack(it->m_uiProfileIndex);
-        m_GpuProfileSlots.PushBack(uiGpuSlot);
-      }
-      registeredProfiles.PushBack(it->m_uiProfileIndex);
+      if (m_bSimulationInitialized && it->m_uiGpuCascadeCount > 0 && it->m_uiProfileIndex < WATER_MAX_PROFILES &&
+          (!it->m_bMatchGameplayWaves || it->m_uiCpuWaveCount > 1))
+        candidates[it->m_uiProfileIndex] = it.operator->();
     }
   }
+
+  // Retain visible incumbents before admitting new spectra. Never evict a visible field just
+  // because the renderer sorted its draws differently. A changed key still resets its history.
+  plHybridArray<plUInt32, 4> ids;
+  plHybridArray<plUInt32, 4> slots;
+  auto Register = [&](plUInt32 uiIndex, plUInt32 uiPreferred)
+  {
+    const plWaterRenderData* it = candidates[uiIndex];
+    if (!it)
+      return;
+    candidates[uiIndex] = nullptr;
+    plWaterProfileResourceDescriptor profile;
+    profile.m_fWaveAmplitude = it->m_fWaveAmplitude;
+    profile.m_fBaseWavelength = it->m_fWaveLength;
+    profile.m_fWindSpeed = it->m_fWaveSpeed;
+    profile.m_bMatchGameplayWaves = it->m_bMatchGameplayWaves;
+    profile.m_fWaveSteepness = it->m_fChoppiness;
+    profile.m_vWindDirection = it->m_vWindDirection.IsZero() ? plVec2(1.0f, 0.0f) : it->m_vWindDirection.GetNormalized();
+    profile.m_uiWaveSeed = it->m_uiWaveSeed;
+    profile.m_SpectrumMode = static_cast<plWaterWaveSpectrumMode::Enum>(it->m_uiSpectrumMode);
+    profile.m_fSmallestGpuWavelength = plMath::Max(it->m_fSmallestGpuWavelength, 0.01f);
+    profile.m_fFoamCrestThreshold = it->m_fFoamCrestThreshold;
+    profile.m_uiGpuCascadeCount = static_cast<plUInt8>(plMath::Min<plUInt32>(it->m_uiGpuCascadeCount, m_SimulationQuality.m_uiSpectrumCascadeCount));
+    profile.m_uiGpuCascadeResolution = m_SimulationQuality.m_uiSpectrumResolution;
+    profile.m_uiCpuWaveCount = it->m_uiCpuWaveCount;
+    const plUInt32 uiSlot = m_GpuSimulation.RegisterSpectrumProfile(profile, uiPreferred);
+    if (uiSlot == plInvalidIndex)
+    {
+      m_AdmissionTimes[uiIndex] = it->m_fSimulationTime;
+      return;
+    }
+    ids.PushBack(uiIndex);
+    slots.PushBack(uiSlot);
+  };
+  for (plUInt32 i = 0; i < m_GpuProfileIds.GetCount(); ++i)
+    Register(m_GpuProfileIds[i], m_GpuProfileSlots[i]);
+  for (plUInt32 i = 0; i < WATER_MAX_PROFILES; ++i)
+    Register(i, plInvalidIndex);
+  m_GpuProfileIds = std::move(ids);
+  m_GpuProfileSlots = std::move(slots);
 }
 
 void plWaterSurfacePass::UploadProfileTable(const plRenderGraphContext& ctx, plRenderGraphBufferHandle hProfileTable)
@@ -644,12 +677,22 @@ void plWaterSurfacePass::UploadProfileTable(const plRenderGraphContext& ctx, plR
   }
 
   const plUInt32 uiAvailableCascades = GetSpectrumLayerCount() / plWaterGpuSimulation::MaxSpectrumProfiles;
+  const auto* pFrame = GetPipeline()->GetRenderData().GetFrameData<plWaterFrameData>();
   for (plUInt32 i = 0; i < uiCount; ++i)
   {
     const plUInt32 uiSlot = GetGpuProfileSlot(i);
     const plUInt32 uiWanted = static_cast<plUInt32>(table[i].SpectrumParams.y);
     table[i].SpectrumParams.x = uiSlot != plInvalidIndex ? static_cast<float>(uiSlot) : 0.0f;
     table[i].SpectrumParams.y = uiSlot != plInvalidIndex ? static_cast<float>(plMath::Min(uiWanted, uiAvailableCascades)) : 0.0f;
+    if (pFrame && uiSlot != plInvalidIndex && table[i].SwellParams.x > 0.5f)
+    {
+      if (const float* pStart = m_AdmissionTimes.GetValue(i))
+      {
+        table[i].SwellParams.w = plMath::Saturate((pFrame->m_fSimulationTime - *pStart) * 4.0f);
+        if (table[i].SwellParams.w >= 1.0f)
+          m_AdmissionTimes.Remove(i);
+      }
+    }
   }
   m_uiProfileCount = uiCount;
 
@@ -664,6 +707,7 @@ void plWaterSurfacePass::FetchPerFrameWaterData(const plRenderViewContext& rende
   // with the render-graph cache active (cvar Rendering.Caching.RenderGraph) AddRenderPasses is skipped on
   // cache hits and any value captured there goes permanently stale.
   m_vMainLightColorIntensity = plVec3::MakeZero();
+  m_vScatteringLight = plVec3::MakeZero();
   m_vMainLightDirection = plVec3(0.0f, 0.0f, 1.0f);
   m_vCausticFallbackBounds = plVec4::MakeZero();
   m_vCausticFallbackCenterHeightValidity = plVec4::MakeZero();
@@ -685,6 +729,8 @@ void plWaterSurfacePass::FetchPerFrameWaterData(const plRenderViewContext& rende
     {
       m_vMainLightDirection = pFrameData->m_vMainLightDirection;
       m_vMainLightColorIntensity = pFrameData->m_vMainLightColorIntensity;
+      if (!m_vMainLightColorIntensity.IsZero(0.0001f))
+        m_vScatteringLight = pFrameData->m_MainLightColor.GetAsVec4().GetAsVec3();
       if (pFrameData->m_bHasWaterData && pFrameData->m_bCameraUnderwater)
         m_uiActiveUnderwaterBodyId = pFrameData->m_uiActiveBodyId;
       m_vInteractionWindowParams.x = pFrameData->m_vInteractionWindowCenter.x;

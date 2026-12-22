@@ -19,6 +19,7 @@ public class WaterTestModule : ModuleRules
 
         // RendererCore headers (RenderContext.h) include the engine's shared shader headers from Data/Base.
         PrivateIncludePaths.Add(Path.Combine(PlasmaPackageSdk.Root, "Data", "Base"));
+        PrivateIncludePaths.Add(Path.Combine(context.ProjectRoot, "Assets"));
 
         // TestFrameworkEntryPoint_Platform.h
         var platformFolder = context.Platform == TargetPlatform.Windows ? "Win"

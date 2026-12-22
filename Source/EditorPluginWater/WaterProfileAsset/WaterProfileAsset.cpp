@@ -87,7 +87,7 @@ namespace
 } // namespace
 
 // Keep the asset type version in step with the transformed resource layout so the curator invalidates stale binaries.
-PL_BEGIN_DYNAMIC_REFLECTED_TYPE(plWaterProfileAssetDocument, 5, plRTTINoAllocator)
+PL_BEGIN_DYNAMIC_REFLECTED_TYPE(plWaterProfileAssetDocument, 6, plRTTINoAllocator)
 PL_END_DYNAMIC_REFLECTED_TYPE;
 
 class plWaterProfileResourceDescriptorPatch_5_6 final : public plGraphPatch
@@ -107,6 +107,26 @@ public:
 };
 
 plWaterProfileResourceDescriptorPatch_5_6 g_plWaterProfileResourceDescriptorPatch_5_6;
+
+class plWaterProfileResourceDescriptorPatch_7_8 final : public plGraphPatch
+{
+public:
+  plWaterProfileResourceDescriptorPatch_7_8()
+    : plGraphPatch("plWaterProfileResourceDescriptor", 8)
+  {
+  }
+
+  void Patch(plGraphPatchContext&, plAbstractObjectGraph*, plAbstractObjectNode* pNode) const override
+  {
+    for (const char* szName : {"MatchGameplayWaves", "SharedScattering"})
+    {
+      if (pNode->FindProperty(szName) == nullptr)
+        pNode->AddProperty(szName, false);
+    }
+  }
+};
+
+plWaterProfileResourceDescriptorPatch_7_8 g_plWaterProfileResourceDescriptorPatch_7_8;
 
 plWaterProfileAssetDocument::plWaterProfileAssetDocument(plStringView sDocumentPath)
   : plSimpleAssetDocument<plWaterProfileResourceDescriptor>(sDocumentPath, plAssetDocEngineConnection::Simple)

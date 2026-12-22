@@ -6,6 +6,7 @@
 #include <Foundation/Configuration/CVar.h>
 #include <Foundation/Containers/HashSet.h>
 #include <Foundation/Containers/HashTable.h>
+#include <Foundation/Containers/Map.h>
 #include <RendererCore/Debug/DebugRenderer.h>
 #include <RendererCore/Meshes/MeshBufferResource.h>
 #include <WaterPlugin/Components/OceanComponent.h>
@@ -474,6 +475,7 @@ void plWaterWorldModule::ResetSimulationClock(plTime startTime)
 {
   PL_LOCK(m_Mutex);
   m_uiSimulationTick = static_cast<plUInt64>(plMath::Max(startTime.GetSeconds(), 0.0) / s_fFixedStepSeconds);
+  m_SimulationEpoch = plUuid::MakeUuid();
   m_fSimulationAccumulator = 0.0;
   m_LastWallClockTime = plTime::Now();
   m_PendingInteractions.Clear();
@@ -801,7 +803,19 @@ void plWaterWorldModule::CopyOceanCutouts(plWaterBodyId oceanId, plDynamicArray<
   }
 }
 
-void plWaterFillGpuProfile(plWaterGpuProfile& out_entry, const plWaterProfileResourceDescriptor& profile, plWaterBodyType::Enum type, float fFlowSpeed)
+static void BuildWaterSwell(const plWaterProfileResourceDescriptor& profile, plVec4 (&out_swell)[16])
+{
+  for (plUInt32 i = 0; i < 16; ++i)
+  {
+    const float fJitter = (HashToUnitFloat(profile.m_uiWaveSeed + i * 17u) - 0.5f) * 1.4f;
+    const float fScale = plMath::Lerp(0.45f, 1.8f, HashToUnitFloat(profile.m_uiWaveSeed + i * 31u + 7u));
+    const float k = 2.0f * plMath::Pi<float>() / plMath::Max(profile.m_fBaseWavelength * fScale, 0.1f);
+    const float fPhase = HashToUnitFloat(profile.m_uiWaveSeed + i * 53u + 13u) * 2.0f * plMath::Pi<float>();
+    out_swell[i] = plVec4(fJitter, k, fPhase, plMath::Pow(0.65f, static_cast<float>(i)));
+  }
+}
+
+static void FillWaterProfileFields(plWaterGpuProfile& out_entry, const plWaterProfileResourceDescriptor& profile, plWaterBodyType::Enum type, float fFlowSpeed)
 {
   const bool bRiver = type == plWaterBodyType::River;
   // The ocean always may use the spectrum, a lake only when its profile says so, a river never.
@@ -826,6 +840,14 @@ void plWaterFillGpuProfile(plWaterGpuProfile& out_entry, const plWaterProfileRes
   out_entry.FoamMaterialParams = plVec4(profile.m_fFoamRoughness, profile.m_fFoamBreakupScale, profile.m_sFoamTexture.IsEmpty() ? 0.0f : 1.0f, profile.m_sNormalTexture.IsEmpty() ? 0.0f : 1.0f);
   out_entry.FoamColor = profile.m_FoamColor.GetAsVec4();
   out_entry.CausticParams = plVec4(profile.m_fUnderwaterCaustics, fReflectedCaustics, 0.0f, 0.0f);
+  out_entry.SwellParams = plVec4(profile.m_bMatchGameplayWaves ? static_cast<float>(profile.m_uiCpuWaveCount) : 0.0f,
+    profile.m_bSharedExtinction && profile.m_bSharedScattering ? 1.0f : 0.0f, profile.m_fUnderwaterScattering, 1.0f);
+}
+
+void plWaterFillGpuProfile(plWaterGpuProfile& out_entry, const plWaterProfileResourceDescriptor& profile, plWaterBodyType::Enum type, float fFlowSpeed)
+{
+  FillWaterProfileFields(out_entry, profile, type, fFlowSpeed);
+  BuildWaterSwell(profile, out_entry.Swell);
 }
 
 plUInt32 plWaterWorldModule::FillGpuProfileTable(plArrayPtr<plWaterGpuProfile> out_entries) const
@@ -841,7 +863,8 @@ plUInt32 plWaterWorldModule::FillGpuProfileTable(plArrayPtr<plWaterGpuProfile> o
     const BodySlot& slot = m_Bodies[i];
     if (slot.m_bInUse)
     {
-      plWaterFillGpuProfile(out_entries[i], slot.m_Data.m_Profile, slot.m_Data.m_Descriptor.m_Type, slot.m_Data.m_Descriptor.m_fFlowSpeed);
+      FillWaterProfileFields(out_entries[i], slot.m_Data.m_Profile, slot.m_Data.m_Descriptor.m_Type, slot.m_Data.m_Descriptor.m_fFlowSpeed);
+      plMemoryUtils::Copy(out_entries[i].Swell, slot.m_Swell, PL_ARRAY_SIZE(slot.m_Swell));
       uiCount = i + 1;
     }
     else
@@ -893,6 +916,7 @@ void plWaterWorldModule::PrepareBody(BodySlot& slot, const plWaterBodyDescriptor
   }
   if (descriptor.m_bOverrideWaveAmplitude)
     slot.m_Data.m_Profile.m_fWaveAmplitude = plMath::Max(descriptor.m_fWaveAmplitudeOverride, 0.0f);
+  BuildWaterSwell(slot.m_Data.m_Profile, slot.m_Swell);
 
   if (descriptor.m_Type == plWaterBodyType::Ocean)
   {
@@ -1143,7 +1167,34 @@ void plWaterWorldModule::RebuildNetwork(plArrayPtr<const plUInt32> networkBodies
       sSurface.SetFormat("SurfaceLod{}", uiLod);
       sVolume.SetFormat("VolumeLod{}", uiLod);
       plWaterFiniteMeshLod lod;
-      lod.m_hSurfaceMesh = CreateFiniteWaterMesh(lodPart.m_Vertices, lodPart.m_Indices, body.m_Descriptor.m_uiNetworkId, uiRevision, sSurface);
+      // A junction triangle has one ordered pair of profile IDs. Batch those pairs once at bake time
+      // so even a lake with several mouths can bind each neighbour's maps without bindless textures.
+      plMap<plUInt16, plDynamicArray<plUInt32>> batches;
+      for (plUInt32 tri = 0; tri + 2 < lodPart.m_Indices.GetCount(); tri += 3)
+      {
+        const auto& vertex = lodPart.m_Vertices[lodPart.m_Indices[tri]];
+        const plUInt16 pair = static_cast<plUInt16>((vertex.m_uiProfileA << 8) | vertex.m_uiProfileB);
+        batches[pair].PushBackRange(lodPart.m_Indices.GetArrayPtr().GetSubArray(tri, 3));
+      }
+      plDynamicArray<plUInt32> sortedIndices;
+      sortedIndices.Reserve(lodPart.m_Indices.GetCount());
+      for (auto it = batches.GetIterator(); it.IsValid(); ++it)
+      {
+        auto& range = lod.m_SurfaceRanges.ExpandAndGetRef();
+        range.m_uiFirstPrimitive = sortedIndices.GetCount() / 3;
+        range.m_uiPrimitiveCount = it.Value().GetCount() / 3;
+        sortedIndices.PushBackRange(it.Value());
+        for (plUInt32 side = 0; side < 2; ++side)
+        {
+          const plUInt32 index = (it.Key() >> (side == 0 ? 8 : 0)) & 255u;
+          const auto& profile = index < m_Bodies.GetCount() && m_Bodies[index].m_bInUse ? m_Bodies[index].m_Data.m_Profile : body.m_Profile;
+          if (!profile.m_sNormalTexture.IsEmpty())
+            range.m_hNormal[side] = plResourceManager::LoadResource<plTexture2DResource>(profile.m_sNormalTexture);
+          if (!profile.m_sFoamTexture.IsEmpty())
+            range.m_hFoam[side] = plResourceManager::LoadResource<plTexture2DResource>(profile.m_sFoamTexture);
+        }
+      }
+      lod.m_hSurfaceMesh = CreateFiniteWaterMesh(lodPart.m_Vertices, sortedIndices, body.m_Descriptor.m_uiNetworkId, uiRevision, sSurface);
       lod.m_hVolumeMesh = CreateFiniteWaterMesh(volumeVertices, volumeIndices, body.m_Descriptor.m_uiNetworkId, uiRevision, sVolume);
       if (!lod.m_hSurfaceMesh.IsValid() || !lod.m_hVolumeMesh.IsValid())
       {
@@ -1460,7 +1511,7 @@ bool plWaterWorldModule::SampleBody(const BodySlot& slot, const plWaterSurfaceQu
   {
     const plVec2 primaryDirection = body.m_Type == plWaterBodyType::River ? NormalizeOr(flow.GetAsVec2(), slot.m_Data.m_Profile.m_vWindDirection)
                                                                           : slot.m_Data.m_Profile.m_vWindDirection;
-    EvaluateWaves(slot.m_Data.m_Profile, query.m_vPosition.GetAsVec2(), primaryDirection, fWaveAttenuation,
+    EvaluateWaves(slot, query.m_vPosition.GetAsVec2(), primaryDirection, fWaveAttenuation,
       static_cast<double>(uiSimulationTick) * s_fFixedStepSeconds,
       fWaveHeight, waveNormal, waveVelocity);
   }
@@ -1629,7 +1680,7 @@ plUInt64 plWaterWorldModule::ResolveConnectedNetworkId(plWaterBodyId bodyId) con
   return uiNetworkId == plMath::MaxValue<plUInt64>() ? 0 : uiNetworkId;
 }
 
-void plWaterWorldModule::EvaluateWaves(const plWaterProfileResourceDescriptor& profile, const plVec2& position,
+void plWaterWorldModule::EvaluateWaves(const BodySlot& slot, const plVec2& position,
   const plVec2& primaryDirection, float fAmplitudeScale, double fTime,
   float& out_fHeight, plVec3& out_normal, plVec3& out_velocity)
 {
@@ -1637,6 +1688,7 @@ void plWaterWorldModule::EvaluateWaves(const plWaterProfileResourceDescriptor& p
   out_normal = plVec3::MakeAxisZ();
   out_velocity = plVec3::MakeZero();
 
+  const auto& profile = slot.m_Data.m_Profile;
   const plUInt32 uiWaveCount = plMath::Clamp<plUInt32>(profile.m_uiCpuWaveCount, 1, 16);
   const plVec2 wind = NormalizeOr(primaryDirection, NormalizeOr(profile.m_vWindDirection, plVec2(1.0f, 0.0f)));
   const plAngle baseAngle = plMath::ATan2(wind.y, wind.x);
@@ -1646,17 +1698,14 @@ void plWaterWorldModule::EvaluateWaves(const plWaterProfileResourceDescriptor& p
 
   for (plUInt32 i = 0; i < uiWaveCount; ++i)
   {
-    const float fWeight = plMath::Pow(0.65f, static_cast<float>(i));
+    const plVec4& component = slot.m_Swell[i];
+    const float fWeight = component.w;
     fWeightSum += fWeight;
-    const float fDirectionJitter = (HashToUnitFloat(profile.m_uiWaveSeed + i * 17u) - 0.5f) * 1.4f;
-    const float fAngle = baseAngle.GetRadian() + fDirectionJitter;
+    const float fAngle = baseAngle.GetRadian() + component.x;
     const plVec2 direction(plMath::Cos(plAngle::MakeFromRadian(fAngle)), plMath::Sin(plAngle::MakeFromRadian(fAngle)));
-    const float fWaveLengthScale = plMath::Lerp(0.45f, 1.8f, HashToUnitFloat(profile.m_uiWaveSeed + i * 31u + 7u));
-    const float fWavelength = plMath::Max(profile.m_fBaseWavelength * fWaveLengthScale, 0.1f);
-    const float k = 2.0f * plMath::Pi<float>() / fWavelength;
+    const float k = component.y;
     const float omega = plMath::Sqrt(9.81f * k);
-    const float fPhaseOffset = HashToUnitFloat(profile.m_uiWaveSeed + i * 53u + 13u) * 2.0f * plMath::Pi<float>();
-    const float phase = k * direction.Dot(position) - omega * static_cast<float>(fTime) + fPhaseOffset;
+    const float phase = k * direction.Dot(position) - omega * static_cast<float>(fTime) + component.z;
     const float fAmplitude = profile.m_fWaveAmplitude * plMath::Saturate(fAmplitudeScale) * fWeight;
     const float fSin = plMath::Sin(plAngle::MakeFromRadian(phase));
     const float fCos = plMath::Cos(plAngle::MakeFromRadian(phase));

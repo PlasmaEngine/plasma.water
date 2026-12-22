@@ -70,6 +70,7 @@ void plWaterFrameDataExtractor::PostSortAndBatch(const plView& view, const plDyn
     if (pWaterModule != nullptr)
     {
       pFrameData->m_uiProfileCount = pWaterModule->FillGpuProfileTable(pFrameData->m_Profiles);
+      pFrameData->m_SimulationEpoch = pWaterModule->GetSimulationEpoch();
     }
 
     if (pWaterModule != nullptr && pCamera != nullptr)

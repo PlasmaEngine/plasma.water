@@ -69,6 +69,8 @@ namespace
     {"RippleMaxAmplitude", SurfaceShading, "plWaterRenderData -> WaterRenderer SurfaceParams.y -> WaterSurfaceModern interaction clamp"},
 
     {"SharedExtinction", SurfaceShading | UnderwaterComposition, "GetSurfaceExtinction / plWaterFrameDataExtractor"},
+    {"MatchGameplayWaves", SurfaceShading | GpuSimulation, "WaterSurfaceVertex / WaterSpectrumUpdate"},
+    {"SharedScattering", SurfaceShading, "WaterSurfaceModern / WaterScattering"},
     {"UnderwaterFogDensity", SurfaceShading | UnderwaterComposition, "GetSurfaceExtinction / plWaterFrameDataExtractor"},
     {"UnderwaterScattering", UnderwaterComposition, "plWaterFrameDataExtractor -> plWaterUnderwaterPass"},
     {"UnderwaterHaze", UnderwaterComposition, "plWaterFrameDataExtractor -> plWaterUnderwaterPass"},
@@ -145,6 +147,8 @@ namespace
 
     profile.m_fUnderwaterFogDensity = 0.08f;
     profile.m_bSharedExtinction = true;
+    profile.m_bMatchGameplayWaves = true;
+    profile.m_bSharedScattering = true;
     profile.m_fUnderwaterScattering = 0.7f;
     profile.m_fUnderwaterHaze = 0.3f;
     profile.m_fUnderwaterDistortion = 0.2f;
@@ -259,6 +263,8 @@ namespace
     {
       stream << profile.m_fReflectedCaustics;
     }
+    if (uiVersion >= 6)
+      stream << profile.m_bSharedExtinction;
   }
 
   plWaterProfileResourceDescriptor LoadProfileVersion(const plWaterProfileResourceDescriptor& source, plUInt8 uiVersion, bool bZeroV4Extension = false)
@@ -291,7 +297,8 @@ namespace
   bool IsVisiblePropertyWithoutClamp(plStringView sName)
   {
     return sName == "ShallowColor" || sName == "DeepColor" || sName == "SpectrumMode" || sName == "WaveSeed" || sName == "WindDirection" ||
-           sName == "EnableLakeSpectrum" || sName == "SharedExtinction" || sName == "FoamColor" || sName == "NormalTexture" || sName == "FoamTexture";
+           sName == "EnableLakeSpectrum" || sName == "SharedExtinction" || sName == "MatchGameplayWaves" || sName == "SharedScattering" ||
+           sName == "FoamColor" || sName == "NormalTexture" || sName == "FoamTexture";
   }
 
   bool IsPropertyWithPhysicalUnit(plStringView sName)
@@ -344,7 +351,7 @@ PL_CREATE_SIMPLE_TEST(Water, Profile)
   PL_TEST_BLOCK(plTestBlock::Enabled, "Reflected authoring contract")
   {
     const plRTTI* pRtti = plGetStaticRTTI<plWaterProfileResourceDescriptor>();
-    PL_TEST_INT(pRtti->GetTypeVersion(), 7);
+    PL_TEST_INT(pRtti->GetTypeVersion(), 8);
 
     const plWaterProfileResourceDescriptor defaults;
     PL_TEST_STRING(defaults.m_sSurfaceMaterial, "");
@@ -391,7 +398,20 @@ PL_CREATE_SIMPLE_TEST(Water, Profile)
     PL_TEST_INT(uiHiddenPropertyCount, 5);
   }
 
-  PL_TEST_BLOCK(plTestBlock::Enabled, "Version 6 round-trip preserves visible and hidden slots")
+  PL_TEST_BLOCK(plTestBlock::Enabled, "Shared extinction fit is transactional")
+  {
+    plWaterProfileResourceDescriptor profile;
+    const auto target = profile.GetSurfaceExtinction();
+    PL_TEST_BOOL(profile.FitSharedExtinction());
+    PL_TEST_VEC3(profile.GetSurfaceExtinction(), target, 0.000001f);
+    profile.m_bSharedExtinction = false;
+    profile.m_fUnderwaterFogDensity = 1.0f;
+    const auto original = profile.m_vAbsorption;
+    PL_TEST_BOOL(!profile.FitSharedExtinction());
+    PL_TEST_BOOL(!profile.m_bSharedExtinction && original == profile.m_vAbsorption);
+  }
+
+  PL_TEST_BLOCK(plTestBlock::Enabled, "Version 7 round-trip preserves visible and hidden slots")
   {
     plWaterProfileResourceDescriptor source;
     FillDistinctProfile(source);
@@ -405,11 +425,15 @@ PL_CREATE_SIMPLE_TEST(Water, Profile)
     roundTripped.Load(reader);
     TestProfilesEqual(source, roundTripped);
     PL_TEST_BOOL(roundTripped.m_bSharedExtinction);
+    PL_TEST_BOOL(roundTripped.m_bMatchGameplayWaves && roundTripped.m_bSharedScattering);
+    const auto v6 = LoadProfileVersion(source, 6);
+    PL_TEST_BOOL(v6.m_bSharedExtinction && !v6.m_bMatchGameplayWaves && !v6.m_bSharedScattering);
     const plVec3 extinction = roundTripped.GetSurfaceExtinction();
     PL_TEST_VEC3(extinction, source.m_vAbsorption + plVec3(source.m_fUnderwaterFogDensity), 0.00001f);
     for (plUInt8 version = 1; version <= 5; ++version)
     {
       const auto legacy = LoadProfileVersion(source, version);
+      PL_TEST_BOOL(!legacy.m_bMatchGameplayWaves && !legacy.m_bSharedScattering);
       PL_TEST_BOOL(!legacy.m_bSharedExtinction);
       PL_TEST_FLOAT(plMath::Exp(-legacy.GetSurfaceExtinction().x * legacy.m_fRefractionDepth),
         plMath::Clamp(legacy.m_ShallowColor.r, 0.02f, 0.98f), 0.00001f);

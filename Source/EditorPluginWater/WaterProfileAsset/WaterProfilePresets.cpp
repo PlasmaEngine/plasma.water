@@ -219,6 +219,56 @@ void plWaterProfilePresetLibrary::GetBuiltInPresets(plDynamicArray<plWaterProfil
     profile.m_fShoreWaveFadeDistance = 0.75f;
     profile.m_bEnableLakeSpectrum = false;
   }
+
+  // Keep the originals (and Reset) intact for side-by-side review and existing projects.
+  auto AddMatched = [&](const char* szName, const char* szSource) -> plWaterProfileResourceDescriptor&
+  {
+    plWaterProfilePreset copy;
+    for (const auto& source : out_presets)
+    {
+      if (source.m_sName == szSource)
+      {
+        copy = source;
+        break;
+      }
+    }
+    PL_ASSERT_DEV(!copy.m_sName.IsEmpty(), "Missing water preset {}", szSource);
+    copy.m_sName = szName;
+    auto& profile = copy.m_Descriptor;
+    profile.m_bMatchGameplayWaves = true;
+    profile.m_bSharedScattering = profile.FitSharedExtinction();
+    out_presets.PushBack(copy);
+    return out_presets.PeekBack().m_Descriptor;
+  };
+
+  auto& ocean = AddMatched("Ocean (matched)", "Tropical Lagoon");
+  ocean.m_SpectrumMode = plWaterWaveSpectrumMode::JONSWAP;
+  ocean.m_vWindDirection = plVec2(0.8f, 0.6f);
+  ocean.m_uiGpuCascadeCount = 3;
+  ocean.m_fFoamCrestThreshold = 0.76f;
+
+  auto& sea = AddMatched("North Sea (matched)", "Storm");
+  sea.m_SpectrumMode = plWaterWaveSpectrumMode::JONSWAP;
+  sea.m_fWaveAmplitude = 0.9f;
+  sea.m_fBaseWavelength = 40.0f;
+  sea.m_fWaveSteepness = 0.55f;
+  sea.m_uiGpuCascadeCount = 3;
+  sea.m_fFoamCrestThreshold = 0.84f;
+  sea.m_fFoamStrength = 0.7f;
+
+  auto& lagoon = AddMatched("Tropical Lagoon (matched)", "Tropical Lagoon");
+  lagoon.m_fWaveAmplitude = 0.09f;
+  lagoon.m_fSmallestGpuWavelength = 0.75f;
+  lagoon.m_fFoamStrength = 0.24f;
+
+  auto& lake = AddMatched("Mountain Lake (matched)", "Alpine Lake");
+  lake.m_bEnableLakeSpectrum = true;
+  lake.m_fSmallestGpuWavelength = 1.0f;
+  lake.m_fFiniteMeshCellSize = 0.5f;
+
+  auto& river = AddMatched("Muddy River (matched)", "Lowland Muddy");
+  river.m_uiGpuCascadeCount = 0;
+  river.m_fShoreWaveFadeDistance = 1.25f;
 }
 
 void plWaterProfilePresetLibrary::LoadProjectPresets(plDynamicArray<plWaterProfilePreset>& out_presets)
@@ -321,4 +371,7 @@ void plWaterProfilePresetLibrary::CopyColorProperties(const plWaterProfileResour
   inout_to.m_FoamColor = from.m_FoamColor;
   inout_to.m_vAbsorption = from.m_vAbsorption;
   inout_to.m_vScattering = from.m_vScattering;
+  inout_to.m_bSharedExtinction = from.m_bSharedExtinction;
+  inout_to.m_bSharedScattering = from.m_bSharedScattering;
+  inout_to.m_fUnderwaterFogDensity = from.m_fUnderwaterFogDensity;
 }

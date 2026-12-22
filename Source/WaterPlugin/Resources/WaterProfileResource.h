@@ -14,7 +14,7 @@ using plWaterProfileResourceHandle = plTypedResourceHandle<class plWaterProfileR
 
 /// Increment whenever plWaterProfileResourceDescriptor changes size or member order. Editor code compares this
 /// against the loaded runtime DLL before allowing the reflection mirror to write into the native descriptor.
-inline constexpr plUInt32 PL_WATER_PROFILE_DESCRIPTOR_ABI_VERSION = 6;
+inline constexpr plUInt32 PL_WATER_PROFILE_DESCRIPTOR_ABI_VERSION = 7;
 
 PL_WATER_DLL plUInt32 plGetWaterProfileDescriptorRuntimeAbiVersion();
 PL_WATER_DLL plUInt32 plGetWaterProfileDescriptorRuntimeSize();
@@ -128,6 +128,10 @@ struct PL_WATER_DLL plWaterProfileResourceDescriptor
   float m_fUnderwaterMeniscus = 0.1f;
   /// Use absorption plus fog density on both sides of the surface and attenuate underwater sunlight.
   bool m_bSharedExtinction = false;
+  /// Render the seeded query surface and use the authored spectral cutoff and compression-based breaking.
+  bool m_bMatchGameplayWaves = false;
+  /// Use the submerged single-scattering response at the surface when SharedExtinction is enabled.
+  bool m_bSharedScattering = false;
 
   // Gameplay/physics values returned with every deterministic surface result.
   float m_fDensity = 1000.0f;
@@ -146,6 +150,7 @@ struct PL_WATER_DLL plWaterProfileResourceDescriptor
   plString m_sFoamTexture = "{ 7cdd0fa2-f12a-437e-9f40-d14fc11f7ec0 }";
 
   plVec3 GetSurfaceExtinction() const;
+  bool FitSharedExtinction();
   void Save(plStreamWriter& inout_stream) const;
   void Load(plStreamReader& inout_stream);
 

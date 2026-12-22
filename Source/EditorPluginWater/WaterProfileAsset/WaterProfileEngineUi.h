@@ -113,6 +113,7 @@ public:
   plDelegate<void()> m_OnApplyPreset;
   plDelegate<void()> m_OnSaveAs;
   plDelegate<void()> m_OnReset;
+  plDelegate<void()> m_OnFitClarity;
   plDelegate<void(bool)> m_OnApplyPending; ///< Apply (false) or Keep Colors (true)
   plDelegate<void()> m_OnCancelPending;
 

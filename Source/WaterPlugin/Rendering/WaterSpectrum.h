@@ -11,14 +11,18 @@
 /// height. Both sides include the same text for the spectrum itself (Shaders/Water/WaterSpectrumShape.h).
 namespace plWaterSpectrum
 {
-  /// Of a profile's amplitude, the share that the spectrum's field takes as its standard deviation. The deterministic
-  /// base waves (the ones gameplay queries follow) are drawn at s_fBaseWaveShare of the amplitude while a spectrum is
-  /// active, so the sea is not ruled by four regular swells.
+  /// Legacy amplitude split between the four Gerstner components and the spectrum.
   constexpr float s_fSpectrumDeviationShare = 0.5f;
   constexpr float s_fBaseWaveShare = 0.5f;
 
+  /// Remaining RMS height after accounting for the matched gameplay waves.
+  PL_WATER_DLL float GetSpectrumDeviationShare(const plWaterProfileResourceDescriptor& profile);
+
   /// Side length in metres of a cascade's tile. Cascade 0 is the smallest.
   PL_WATER_DLL float GetCascadeLength(float fBaseWavelength, plUInt32 uiCascade, plUInt32 uiCascadeCount);
+
+  /// Effective [shortest, longest] wavelengths in metres. Empty bands return zero.
+  PL_WATER_DLL plVec2 GetCascadeBand(const plWaterProfileResourceDescriptor& profile, plUInt32 uiResolution, plUInt32 uiCascade, plUInt32 uiCascadeCount);
 
   /// The variance of the height field that the shader would produce with an amplitude scale of one.
   PL_WATER_DLL double ComputeUnscaledVariance(const plWaterProfileResourceDescriptor& profile, plUInt32 uiResolution, plUInt32 uiCascadeCount);

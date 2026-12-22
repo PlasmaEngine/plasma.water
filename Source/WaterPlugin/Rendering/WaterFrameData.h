@@ -32,6 +32,7 @@ public:
   /// The profile of every water body of the world, indexed by body. plWaterSurfacePass uploads it once per frame.
   plWaterGpuProfile m_Profiles[WATER_MAX_PROFILES];
   plUInt32 m_uiProfileCount = 0;
+  plUuid m_SimulationEpoch;
 
   plVec3 m_vAbsorption = plVec3(0.15f, 0.06f, 0.025f);
   plVec3 m_vScattering = plVec3(0.015f, 0.035f, 0.055f);

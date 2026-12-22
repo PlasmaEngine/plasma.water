@@ -19,6 +19,12 @@ float WaterCascadeBandHigh(float baseWavelength, float cascade, float cascadeCou
   return 3.14159265 * resolution * 0.5 / WaterCascadeLength(baseWavelength, cascade, cascadeCount);
 }
 
+// Apply the artist's cutoff after partitioning. Clipping the low edge as well would duplicate energy.
+float WaterEffectiveBandHigh(float baseWavelength, float cascade, float cascadeCount, float resolution, float minimumWavelength)
+{
+  return min(WaterCascadeBandHigh(baseWavelength, cascade, cascadeCount, resolution), 6.2831853f / max(minimumWavelength, 1.0e-6f));
+}
+
 // The longest: where the next larger cascade takes over. The largest cascade has no lower limit but its own tile.
 float WaterCascadeBandLow(float baseWavelength, float cascade, float cascadeCount, float resolution)
 {

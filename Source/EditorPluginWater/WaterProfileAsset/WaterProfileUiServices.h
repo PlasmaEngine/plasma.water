@@ -26,7 +26,7 @@ public:
   static constexpr plUInt32 QualityTierCount = 4;
   static const plWaterPreviewQualityTier s_QualityTiers[QualityTierCount];
 
-  /// Estimated spectrum working set in bytes for a tier: resolution^2 x 8 B x effective cascades x 2 buffers.
+  /// Spectrum allocations including all reserved layers, workspace and mip chains.
   static plUInt64 GetSpectrumMemoryBytes(plUInt32 uiTier, plUInt32 uiAuthoredCascades);
 
   /// \name Preview body type registry
@@ -41,10 +41,8 @@ public:
   /// Dims descriptor properties that the currently previewed body type ignores (e.g. Finite Mesh for oceans).
   static void PropertyMetaStateEventHandler(plPropertyMetaStateEvent& e);
 
-  /// Wavelength range (min, max) covered by each authored GPU cascade: a log-even partition of
-  /// [SmallestGpuWavelength, BaseWavelength], cascade 0 covering the longest wavelengths. Mirrors the
-  /// cascade fraction lerp in WaterSpectrumUpdate.plShader.
-  static void GetCascadeBands(const plWaterProfileResourceDescriptor& profile, plDynamicArray<plVec2>& out_bands);
+  /// Nonempty runtime wavelength bands in descending order of wavelength.
+  static void GetCascadeBands(const plWaterProfileResourceDescriptor& profile, plInt32 iBodyMode, plUInt32 uiTier, plDynamicArray<plVec2>& out_bands);
 
   /// The exact wavelengths of the deterministic CPU waves; mirrors plWaterWorldModule::EvaluateWaves.
   static void GetCpuWavelengths(const plWaterProfileResourceDescriptor& profile, plDynamicArray<float>& out_wavelengths);

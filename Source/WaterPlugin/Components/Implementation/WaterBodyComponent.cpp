@@ -79,6 +79,8 @@ namespace
     out_renderData.m_fWaveAmplitude = profile.m_fWaveAmplitude;
     out_renderData.m_fWaveLength = profile.m_fBaseWavelength;
     out_renderData.m_fWaveSpeed = profile.m_fWindSpeed;
+    out_renderData.m_bMatchGameplayWaves = profile.m_bMatchGameplayWaves;
+    out_renderData.m_uiCpuWaveCount = profile.m_uiCpuWaveCount;
     out_renderData.m_fChoppiness = profile.m_fWaveSteepness;
     out_renderData.m_uiWaveSeed = profile.m_uiWaveSeed;
     out_renderData.m_uiSpectrumMode = static_cast<plUInt8>(profile.m_SpectrumMode.GetValue());
@@ -507,21 +509,30 @@ void plWaterBodyComponent::OnMsgExtractRenderData(plMsgExtractRenderData& msg) c
     ++uiLod;
   const plWaterFiniteMeshLod& lod = info.m_FiniteMeshLods[uiLod];
 
-  auto submit = [&](const plMeshBufferResourceHandle& hMesh, plUInt32 uiPrimitiveCount, plUInt32 uiGeometryType)
+  auto submit = [&](const plMeshBufferResourceHandle& hMesh, plUInt32 uiPrimitiveCount, plUInt32 uiGeometryType, const plWaterSurfaceRange* pRange)
   {
     if (!hMesh.IsValid() || uiPrimitiveCount == 0)
       return;
     plWaterRenderData* pRenderData = msg.m_pRenderDataManager->CreateRenderDataForThisFrame<plWaterRenderData>(GetOwner());
     FillCommonRenderData(*pRenderData, info, center, 1, uiGeometryType, fSimulationTime);
     pRenderData->m_hFiniteMesh = hMesh;
+    if (pRange != nullptr)
+    {
+      pRenderData->m_uiFirstPrimitive = pRange->m_uiFirstPrimitive;
+      pRenderData->m_hNormalTexture = pRange->m_hNormal[0];
+      pRenderData->m_hFoamTexture = pRange->m_hFoam[0];
+      pRenderData->m_hSecondaryNormalTexture = pRange->m_hNormal[1];
+      pRenderData->m_hSecondaryFoamTexture = pRange->m_hFoam[1];
+    }
     pRenderData->m_uiPrimitiveCount = uiPrimitiveCount;
     pRenderData->m_uiGeometryRevision = info.m_uiGeometryRevision;
     pRenderData->m_uiLod = lod.m_uiLevel;
     pRenderData->m_fVertexSpacing = plMath::Clamp(info.m_Profile.m_fFiniteMeshCellSize, 0.1f, 20.0f) * static_cast<float>(1u << lod.m_uiLevel);
     msg.AddRenderData(pRenderData, plWaterRenderData::WaterSurface, plRenderData::Caching::Never);
   };
-  submit(lod.m_hSurfaceMesh, lod.m_uiSurfacePrimitiveCount, plWaterRenderData::GeometrySurface);
-  submit(lod.m_hVolumeMesh, lod.m_uiVolumePrimitiveCount, plWaterRenderData::GeometryVolume);
+  for (const auto& range : lod.m_SurfaceRanges)
+    submit(lod.m_hSurfaceMesh, range.m_uiPrimitiveCount, plWaterRenderData::GeometrySurface, &range);
+  submit(lod.m_hVolumeMesh, lod.m_uiVolumePrimitiveCount, plWaterRenderData::GeometryVolume, nullptr);
 }
 
 plResult plWaterBodyComponent::GetLocalBounds(plBoundingBoxSphere& out_bounds, bool& out_bAlwaysVisible, plMsgUpdateLocalBounds& ref_msg)

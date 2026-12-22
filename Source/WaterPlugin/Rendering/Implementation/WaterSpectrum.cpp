@@ -24,6 +24,22 @@ float plWaterSpectrum::GetCascadeLength(float fBaseWavelength, plUInt32 uiCascad
   return plWaterSpectrumShader::WaterCascadeLength(fBaseWavelength, static_cast<float>(uiCascade), static_cast<float>(uiCascadeCount));
 }
 
+plVec2 plWaterSpectrum::GetCascadeBand(const plWaterProfileResourceDescriptor& profile, plUInt32 uiResolution, plUInt32 uiCascade, plUInt32 uiCascadeCount)
+{
+  if (uiResolution < 2 || uiCascade >= uiCascadeCount)
+    return plVec2::MakeZero();
+  const float fIndex = static_cast<float>(uiCascade);
+  const float fCount = static_cast<float>(uiCascadeCount);
+  const float fResolution = static_cast<float>(uiResolution);
+  const float fLength = GetCascadeLength(profile.m_fBaseWavelength, uiCascade, uiCascadeCount);
+  const float fLow = plWaterSpectrumShader::WaterCascadeBandLow(profile.m_fBaseWavelength, fIndex, fCount, fResolution);
+  const float fHigh = plWaterSpectrumShader::WaterEffectiveBandHigh(profile.m_fBaseWavelength, fIndex, fCount, fResolution,
+    profile.m_bMatchGameplayWaves ? profile.m_fSmallestGpuWavelength : 0.0f);
+  const float fMin = 6.2831853f / fHigh;
+  const float fMax = fLow > 0.0f ? 6.2831853f / fLow : fLength;
+  return fMin < fMax ? plVec2(fMin, fMax) : plVec2::MakeZero();
+}
+
 double plWaterSpectrum::ComputeUnscaledVariance(const plWaterProfileResourceDescriptor& profile, plUInt32 uiResolution, plUInt32 uiCascadeCount)
 {
   if (uiResolution < 2 || uiCascadeCount == 0)
@@ -46,7 +62,8 @@ double plWaterSpectrum::ComputeUnscaledVariance(const plWaterProfileResourceDesc
     const float fCascade = static_cast<float>(uiCascade);
     const float fCount = static_cast<float>(uiCascadeCount);
     const float fLength = plWaterSpectrumShader::WaterCascadeLength(fBaseWavelength, fCascade, fCount);
-    const float fBandHigh = plWaterSpectrumShader::WaterCascadeBandHigh(fBaseWavelength, fCascade, fCount, fResolution);
+    const float fBandHigh = plWaterSpectrumShader::WaterEffectiveBandHigh(fBaseWavelength, fCascade, fCount, fResolution,
+      profile.m_bMatchGameplayWaves ? profile.m_fSmallestGpuWavelength : 0.0f);
     const float fBandLow = plWaterSpectrumShader::WaterCascadeBandLow(fBaseWavelength, fCascade, fCount, fResolution);
     const float fDeltaK = 6.2831853f / fLength;
     const float fLowest = plMath::Max(fBandLow, fDeltaK * 0.5f);
@@ -69,18 +86,41 @@ double plWaterSpectrum::ComputeUnscaledVariance(const plWaterProfileResourceDesc
   return fVariance;
 }
 
+float plWaterSpectrum::GetSpectrumDeviationShare(const plWaterProfileResourceDescriptor& profile)
+{
+  if (!profile.m_bMatchGameplayWaves)
+    return s_fSpectrumDeviationShare;
+
+  // The variance of an independent sine of amplitude a is a²/2. Preserve the legacy combined
+  // variance (WaterWaveCommon.h) after replacing its half-strength base with the full query.
+  constexpr float fLegacyBase = 0.5f * s_fBaseWaveShare * s_fBaseWaveShare *
+    (0.52f * 0.52f + 0.25f * 0.25f + 0.15f * 0.15f + 0.08f * 0.08f);
+  float fSum = 0.0f;
+  float fSumSquared = 0.0f;
+  float fWeight = 1.0f;
+  const plUInt32 uiCount = plMath::Clamp<plUInt32>(profile.m_uiCpuWaveCount, 1, 16);
+  for (plUInt32 i = 0; i < uiCount; ++i)
+  {
+    fSum += fWeight;
+    fSumSquared += fWeight * fWeight;
+    fWeight *= 0.65f;
+  }
+  const float fBase = 0.5f * fSumSquared / (fSum * fSum);
+  return plMath::Sqrt(plMath::Max(0.0f, s_fSpectrumDeviationShare * s_fSpectrumDeviationShare + fLegacyBase - fBase));
+}
+
 float plWaterSpectrum::ComputeAmplitudeScale(const plWaterProfileResourceDescriptor& profile, plUInt32 uiResolution, plUInt32 uiCascadeCount)
 {
   const double fVariance = ComputeUnscaledVariance(profile, uiResolution, uiCascadeCount);
   if (fVariance <= 1.0e-30 || profile.m_fWaveAmplitude <= 0.0f)
     return 0.0f;
-  const double fDeviation = static_cast<double>(profile.m_fWaveAmplitude) * s_fSpectrumDeviationShare;
+  const double fDeviation = static_cast<double>(profile.m_fWaveAmplitude) * GetSpectrumDeviationShare(profile);
   return static_cast<float>(fDeviation / std::sqrt(fVariance));
 }
 
 float plWaterSpectrum::GetCosmeticHeightBound(const plWaterProfileResourceDescriptor& profile)
 {
-  return 4.0f * plMath::Max(profile.m_fWaveAmplitude, 0.0f) * s_fSpectrumDeviationShare;
+  return 4.0f * plMath::Max(profile.m_fWaveAmplitude, 0.0f) * GetSpectrumDeviationShare(profile);
 }
 
 PL_STATICLINK_FILE(WaterPlugin, WaterPlugin_Rendering_Implementation_WaterSpectrum);

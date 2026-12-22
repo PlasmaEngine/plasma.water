@@ -133,7 +133,7 @@ PL_END_DYNAMIC_REFLECTED_TYPE;
 PL_BEGIN_DYNAMIC_REFLECTED_TYPE(plWaterWindDirectionWidgetAttribute, 1, plRTTIDefaultAllocator<plWaterWindDirectionWidgetAttribute>)
 PL_END_DYNAMIC_REFLECTED_TYPE;
 
-PL_BEGIN_STATIC_REFLECTED_TYPE(plWaterProfileResourceDescriptor, plNoBase, 7, plRTTIDefaultAllocator<plWaterProfileResourceDescriptor>)
+PL_BEGIN_STATIC_REFLECTED_TYPE(plWaterProfileResourceDescriptor, plNoBase, 8, plRTTIDefaultAllocator<plWaterProfileResourceDescriptor>)
 {
   PL_BEGIN_PROPERTIES
   {
@@ -150,7 +150,8 @@ PL_BEGIN_STATIC_REFLECTED_TYPE(plWaterProfileResourceDescriptor, plNoBase, 7, pl
     PL_ENUM_MEMBER_PROPERTY("SpectrumMode", plWaterWaveSpectrumMode, m_SpectrumMode)->AddAttributes(new plGroupAttribute("Wave Spectrum", 1.0f), new plDefaultValueAttribute(plWaterWaveSpectrumMode::Analytic)),
     PL_MEMBER_PROPERTY("WaveSeed", m_uiWaveSeed)->AddAttributes(new plGroupAttribute("Wave Spectrum", 1.0f), new plDefaultValueAttribute(plVariant(static_cast<plUInt32>(0xC0FFEEu))), new plWaterSeedWidgetAttribute()),
     PL_MEMBER_PROPERTY("WindDirection", m_vWindDirection)->AddAttributes(new plGroupAttribute("Wave Spectrum", 1.0f), new plDefaultValueAttribute(plVec2(1.0f, 0.0f)), new plWaterWindDirectionWidgetAttribute()),
-    PL_MEMBER_PROPERTY("WindSpeed", m_fWindSpeed)->AddAttributes(new plGroupAttribute("Wave Spectrum", 1.0f), new plDefaultValueAttribute(1.0f), new plClampValueAttribute(0.0f, WaterProfileLimits::WindSpeedMax), new plSuffixAttribute(" m/s")),
+    PL_MEMBER_PROPERTY("MatchGameplayWaves", m_bMatchGameplayWaves)->AddAttributes(new plGroupAttribute("Wave Spectrum", 1.0f), new plDefaultValueAttribute(false)),
+    PL_MEMBER_PROPERTY("WindSpeed", m_fWindSpeed)->AddAttributes(new plGroupAttribute("Wave Spectrum", 1.0f), new plDefaultValueAttribute(1.0f), new plClampValueAttribute(0.0f, WaterProfileLimits::WindSpeedMax), new plSuffixAttribute(" x")),
     PL_MEMBER_PROPERTY("WaveAmplitude", m_fWaveAmplitude)->AddAttributes(new plGroupAttribute("Wave Spectrum", 1.0f), new plDefaultValueAttribute(0.28f), new plClampValueAttribute(0.0f, WaterProfileLimits::WaveAmplitudeMax), new plSuffixAttribute(" m")),
     PL_MEMBER_PROPERTY("BaseWavelength", m_fBaseWavelength)->AddAttributes(new plGroupAttribute("Wave Spectrum", 1.0f), new plDefaultValueAttribute(18.0f), new plClampValueAttribute(WaterProfileLimits::BaseWavelengthMin, WaterProfileLimits::BaseWavelengthMax), new plSuffixAttribute(" m")),
     PL_MEMBER_PROPERTY("WaveSteepness", m_fWaveSteepness)->AddAttributes(new plGroupAttribute("Wave Spectrum", 1.0f), new plDefaultValueAttribute(0.32f), new plClampValueAttribute(0.0f, 1.0f)),
@@ -183,6 +184,7 @@ PL_BEGIN_STATIC_REFLECTED_TYPE(plWaterProfileResourceDescriptor, plNoBase, 7, pl
     PL_MEMBER_PROPERTY("FoamBreakupScale", m_fFoamBreakupScale)->AddAttributes(new plGroupAttribute("Foam & Shoreline", 4.0f), new plDefaultValueAttribute(0.18f), new plClampValueAttribute(WaterProfileLimits::FoamBreakupScaleMin, WaterProfileLimits::FoamBreakupScaleMax), new plSuffixAttribute(" 1/m")),
 
     PL_MEMBER_PROPERTY("SharedExtinction", m_bSharedExtinction)->AddAttributes(new plGroupAttribute("Underwater", 5.0f), new plDefaultValueAttribute(false)),
+    PL_MEMBER_PROPERTY("SharedScattering", m_bSharedScattering)->AddAttributes(new plGroupAttribute("Underwater", 5.0f), new plDefaultValueAttribute(false)),
     PL_MEMBER_PROPERTY("UnderwaterFogDensity", m_fUnderwaterFogDensity)->AddAttributes(new plGroupAttribute("Underwater", 5.0f), new plDefaultValueAttribute(0.06f), new plClampValueAttribute(0.0f, WaterProfileLimits::UnderwaterFogDensityMax), new plSuffixAttribute(" 1/m")),
     PL_MEMBER_PROPERTY("UnderwaterScattering", m_fUnderwaterScattering)->AddAttributes(new plGroupAttribute("Underwater", 5.0f), new plDefaultValueAttribute(0.65f), new plClampValueAttribute(0.0f, WaterProfileLimits::EffectStrengthMax)),
     PL_MEMBER_PROPERTY("UnderwaterHaze", m_fUnderwaterHaze)->AddAttributes(new plGroupAttribute("Underwater", 5.0f), new plDefaultValueAttribute(0.25f), new plClampValueAttribute(0.0f, 1.0f)),
@@ -300,9 +302,23 @@ plVec3 plWaterProfileResourceDescriptor::GetSurfaceExtinction() const
     -plMath::Ln(plMath::Clamp(m_ShallowColor.b, 0.02f, 0.98f)) / fDepth);
 }
 
+bool plWaterProfileResourceDescriptor::FitSharedExtinction()
+{
+  if (m_bSharedExtinction)
+    return true;
+
+  const plVec3 absorption = GetSurfaceExtinction() - plVec3(m_fUnderwaterFogDensity);
+  if (!IsVec3InRange(absorption, 0.0f, WaterProfileLimits::OpticalCoefficientMax))
+    return false;
+
+  m_vAbsorption = absorption;
+  m_bSharedExtinction = true;
+  return true;
+}
+
 void plWaterProfileResourceDescriptor::Save(plStreamWriter& inout_stream) const
 {
-  constexpr plUInt8 uiVersion = 6;
+  constexpr plUInt8 uiVersion = 7;
   inout_stream << uiVersion;
 
   inout_stream << m_uiWaveSeed;
@@ -368,6 +384,8 @@ void plWaterProfileResourceDescriptor::Save(plStreamWriter& inout_stream) const
   inout_stream << m_fFoamBreakupScale;
   inout_stream << m_fReflectedCaustics;
   inout_stream << m_bSharedExtinction;
+  inout_stream << m_bMatchGameplayWaves;
+  inout_stream << m_bSharedScattering;
 }
 
 void plWaterProfileResourceDescriptor::Load(plStreamReader& inout_stream)
@@ -377,7 +395,7 @@ void plWaterProfileResourceDescriptor::Load(plStreamReader& inout_stream)
   plUInt8 uiVersion = 0;
   inout_stream >> uiVersion;
 
-  if (uiVersion < 1 || uiVersion > 6)
+  if (uiVersion < 1 || uiVersion > 7)
   {
     plLog::Error("Unsupported water profile version '{}'.", uiVersion);
     ResetProfileDescriptor(*this);
@@ -489,6 +507,11 @@ void plWaterProfileResourceDescriptor::Load(plStreamReader& inout_stream)
   }
   if (uiVersion >= 6)
     inout_stream >> m_bSharedExtinction;
+  if (uiVersion >= 7)
+  {
+    inout_stream >> m_bMatchGameplayWaves;
+    inout_stream >> m_bSharedScattering;
+  }
 
   Sanitize();
 }
@@ -591,7 +614,7 @@ void plWaterProfileResourceDescriptor::Validate(plDynamicArray<plWaterProfileIss
   if (!m_vWindDirection.IsValid() || m_vWindDirection.GetLengthSquared() < 0.0001f)
     AddError("WindDirection", "WindDirection must be finite and non-zero.");
   if (!IsFiniteInRange(m_fWindSpeed, 0.0f, WaterProfileLimits::WindSpeedMax))
-    AddError("WindSpeed", "WindSpeed must be between 0 and 15 m/s.");
+    AddError("WindSpeed", "The base wave phase multiplier must be between 0 and 15.");
   if (!IsFiniteInRange(m_fWaveAmplitude, 0.0f, WaterProfileLimits::WaveAmplitudeMax))
     AddError("WaveAmplitude", "WaveAmplitude must be between 0 and 10 metres.");
   if (!IsFiniteInRange(m_fBaseWavelength, WaterProfileLimits::BaseWavelengthMin, WaterProfileLimits::BaseWavelengthMax))
@@ -703,7 +726,15 @@ void plWaterProfileResourceDescriptor::Validate(plDynamicArray<plWaterProfileIss
     AddIssue(plWaterProfileIssue::Severity::Warning, "WaveSteepness", sMessage);
   }
 
-  if (m_uiGpuCascadeCount > 1 && IsFiniteInRange(m_fSmallestGpuWavelength, WaterProfileLimits::SmallestGpuWavelengthMin, WaterProfileLimits::SmallestGpuWavelengthMax) &&
+  if (!m_bSharedExtinction)
+  {
+    if (m_bSharedScattering)
+      AddIssue(plWaterProfileIssue::Severity::Warning, "SharedScattering", "Shared scattering requires Shared Extinction. Use Fit clarity to preserve surface transmission.");
+    plWaterProfileResourceDescriptor fitted = *this;
+    if (!fitted.FitSharedExtinction())
+      AddIssue(plWaterProfileIssue::Severity::Warning, "UnderwaterFogDensity", "Fit clarity would require negative or out-of-range absorption. Lower fog density or adjust shallow tint and refraction depth.");
+  }
+  if (m_bMatchGameplayWaves && m_uiGpuCascadeCount > 1 && IsFiniteInRange(m_fSmallestGpuWavelength, WaterProfileLimits::SmallestGpuWavelengthMin, WaterProfileLimits::SmallestGpuWavelengthMax) &&
       m_fSmallestGpuWavelength > m_fBaseWavelength * 0.5f)
   {
     sMessage.SetFormat("SmallestGpuWavelength {} m covers less than one octave below BaseWavelength {} m; most of the {} cascades add no visible detail.",

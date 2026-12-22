@@ -125,6 +125,23 @@ void plWaterProfileAssetDocumentWindow::CreatePresets()
   { OnSaveAsPreset(); };
   m_pPresets->m_OnReset = [this]()
   { BeginApplyPreset(0); };
+  m_pPresets->m_OnFitClarity = [this]()
+  {
+    auto* pDocument = static_cast<plWaterProfileAssetDocument*>(GetDocument());
+    auto* pProfile = pDocument->GetProperties();
+    if (!pProfile || pProfile->m_bSharedExtinction)
+      return;
+    if (!pProfile->FitSharedExtinction())
+    {
+      plLog::Warning("Cannot fit shared extinction. Check fog density, shallow tint and refraction depth in Validation.");
+      return;
+    }
+    CancelPendingPreset();
+    m_bApplyingPreset = true;
+    pDocument->ApplyNativePropertyChangesToObjectManager();
+    m_bApplyingPreset = false;
+    UpdatePreview();
+  };
   m_pPresets->m_OnApplyPending = [this](bool bKeepColors)
   { ApplyPendingPreset(bKeepColors); };
   m_pPresets->m_OnCancelPending = [this]()
@@ -745,8 +762,9 @@ void plWaterProfileAssetDocumentWindow::UpdateStatusChips(const plWaterProfileRe
       ++uiWarnings;
   }
 
-  const auto& tier = plWaterProfileUiServices::s_QualityTiers[m_iQuality];
-  const plUInt32 uiEffective = plMath::Min<plUInt32>(profile.m_uiGpuCascadeCount, tier.m_uiMaxCascades);
+  plDynamicArray<plVec2> bands;
+  plWaterProfileUiServices::GetCascadeBands(profile, m_iBodyMode, m_iQuality, bands);
+  const plUInt32 uiEffective = bands.GetCount();
   const double fMiB = static_cast<double>(plWaterProfileUiServices::GetSpectrumMemoryBytes(m_iQuality, profile.m_uiGpuCascadeCount)) / (1024.0 * 1024.0);
 
   // VALID, WAVES, WIND, CASCADES, SPECTRUM, DENSITY; the first one's dot shows the validation state
@@ -775,9 +793,12 @@ void plWaterProfileAssetDocumentWindow::UpdateStatusChips(const plWaterProfileRe
   chips[1].m_sText = text;
   chips[1].m_sTooltip = "Wave amplitude. Click to filter the properties to the wave spectrum.";
 
-  text.SetFormat("WIND {} m/s", plArgF(profile.m_fWindSpeed, 1));
+  if (profile.m_bMatchGameplayWaves)
+    text = "GAMEPLAY PHASE";
+  else
+    text.SetFormat("PHASE {}x", plArgF(profile.m_fWindSpeed, 2));
   chips[2].m_sText = text;
-  chips[2].m_sTooltip = "Wind speed. Click to filter the properties to wind settings.";
+  chips[2].m_sTooltip = "Wind Speed scales legacy phase. Matched waves use gravity and wavelength. Click for wind settings.";
 
   text.SetFormat("CASCADES {} / {}", uiEffective, profile.m_uiGpuCascadeCount);
   chips[3].m_sText = text;
@@ -832,6 +853,33 @@ void plWaterProfileAssetDocumentWindow::UpdateValidation(const plWaterProfileRes
     row.m_Severity = plWaterUi::Severity::Warning;
   }
 
+  plDynamicArray<plVec2> bands;
+  plWaterProfileUiServices::GetCascadeBands(profile, m_iBodyMode, m_iQuality, bands);
+  if (bands.GetCount() < plMath::Min<plUInt32>(profile.m_uiGpuCascadeCount, tier.m_uiMaxCascades))
+  {
+    auto& row = rows.ExpandAndGetRef();
+    row.m_sProperty = "SmallestGpuWavelength";
+    row.m_Severity = plWaterUi::Severity::Warning;
+    row.m_sText = bands.IsEmpty() ? "The cutoff removes every band. Only the base waves remain." : "The cutoff removes entire short-wave bands. See Spectrum.";
+    if (m_iBodyMode == 1)
+      row.m_sText = "Rivers use base waves and flowing surface detail. No FFT bands are allocated to this body.";
+    else if (m_iBodyMode == 2 && !profile.m_bEnableLakeSpectrum)
+    {
+      row.m_sProperty = "EnableLakeSpectrum";
+      row.m_sText = "Lake spectrum is disabled. Enable it to add wind waves.";
+    }
+    else if (profile.m_bMatchGameplayWaves && profile.m_uiCpuWaveCount == 1)
+    {
+      row.m_sProperty = "CpuWaveCount";
+      row.m_sText = "A single gameplay wave uses the full wave energy budget. Increase CPU Wave Count for wind detail.";
+    }
+  }
+  const plVec3 sigma = profile.GetSurfaceExtinction();
+  const float depth = profile.m_fRefractionDepth;
+  plStringBuilder transmission;
+  transmission.SetFormat("Direct RGB transmission at {} m is {}%, {}%, {}%.", plArgF(depth, 2),
+    plArgF(100.0f * plMath::Exp(-sigma.x * depth), 1), plArgF(100.0f * plMath::Exp(-sigma.y * depth), 1), plArgF(100.0f * plMath::Exp(-sigma.z * depth), 1));
+  rows.ExpandAndGetRef().m_sText = transmission;
   m_pDiagnostics->SetIssues(rows);
 }
 
@@ -840,11 +888,11 @@ void plWaterProfileAssetDocumentWindow::UpdateSpectrum(const plWaterProfileResou
   const auto& tier = plWaterProfileUiServices::s_QualityTiers[m_iQuality];
 
   plWaterUi::SpectrumData data;
-  plWaterProfileUiServices::GetCascadeBands(profile, data.m_CascadeBands);
+  plWaterProfileUiServices::GetCascadeBands(profile, m_iBodyMode, m_iQuality, data.m_CascadeBands);
   plWaterProfileUiServices::GetCpuWavelengths(profile, data.m_CpuWavelengths);
-  data.m_fSmallest = plMath::Clamp(profile.m_fSmallestGpuWavelength, 0.01f, profile.m_fBaseWavelength);
-  data.m_fBase = plMath::Max(profile.m_fBaseWavelength, 0.1f);
-  data.m_uiEffectiveCascades = plMath::Min<plUInt32>(profile.m_uiGpuCascadeCount, tier.m_uiMaxCascades);
+  data.m_fSmallest = data.m_CascadeBands.IsEmpty() ? profile.m_fBaseWavelength * 0.25f : data.m_CascadeBands.PeekBack().x;
+  data.m_fBase = profile.m_fBaseWavelength;
+  data.m_uiEffectiveCascades = data.m_CascadeBands.GetCount();
   data.m_sTierName = tier.m_szName;
   m_pDiagnostics->SetSpectrum(data);
 }
@@ -857,7 +905,9 @@ void plWaterProfileAssetDocumentWindow::UpdatePerformanceTable(const plWaterProf
   for (plUInt32 uiTier = 0; uiTier < plWaterProfileUiServices::QualityTierCount; ++uiTier)
   {
     const auto& tier = plWaterProfileUiServices::s_QualityTiers[uiTier];
-    const plUInt32 uiEffectiveCascades = plMath::Min<plUInt32>(profile.m_uiGpuCascadeCount, tier.m_uiMaxCascades);
+    plDynamicArray<plVec2> bands;
+    plWaterProfileUiServices::GetCascadeBands(profile, m_iBodyMode, uiTier, bands);
+    const plUInt32 uiEffectiveCascades = bands.GetCount();
     const double fMiB = static_cast<double>(plWaterProfileUiServices::GetSpectrumMemoryBytes(uiTier, profile.m_uiGpuCascadeCount)) / (1024.0 * 1024.0);
 
     plStringBuilder text;

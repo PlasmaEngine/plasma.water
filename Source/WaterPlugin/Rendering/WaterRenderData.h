@@ -32,10 +32,12 @@ public:
   };
 
   plMeshBufferResourceHandle m_hFiniteMesh;
-  /// Detail normal and foam of the body that draws. A blend with another body's profile uses these for both sides:
-  /// one draw binds one set.
+  /// Mesh draw range and the ordered pair of detail maps for its two profile indices.
+  plUInt32 m_uiFirstPrimitive = 0;
   plTexture2DResourceHandle m_hNormalTexture;
   plTexture2DResourceHandle m_hFoamTexture;
+  plTexture2DResourceHandle m_hSecondaryNormalTexture;
+  plTexture2DResourceHandle m_hSecondaryFoamTexture;
 
   plVec3 m_vPatchOrigin = plVec3::MakeZero();
   plVec3 m_vPatchAxisU = plVec3(1.0f, 0.0f, 0.0f);
@@ -56,6 +58,8 @@ public:
   float m_fChoppiness = 0.5f;
   plUInt32 m_uiWaveSeed = 0xC0FFEEu;
   plUInt8 m_uiSpectrumMode = 0;
+  bool m_bMatchGameplayWaves = false;
+  plUInt8 m_uiCpuWaveCount = 8;
   plUInt32 m_uiGpuCascadeCount = 1;
   float m_fSmallestGpuWavelength = 0.5f;
   float m_fFoamCrestThreshold = 0.78f;

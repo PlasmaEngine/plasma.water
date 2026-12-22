@@ -153,8 +153,9 @@ void plWaterRenderer::RenderBatch(const plRenderViewContext& renderViewContext, 
     junctionConstants->MainLightDirection = plVec4(vMainLightDirection.x, vMainLightDirection.y, vMainLightDirection.z, 0.0f);
     junctionConstants->MainLightColorIntensity = plVec4(vMainLightColorIntensity.x, vMainLightColorIntensity.y, vMainLightColorIntensity.z, 0.0f);
     junctionConstants->InteractionWindowParams = vInteractionWindowParams;
+    const plVec3 scatter = pWaterPass != nullptr ? pWaterPass->GetScatteringLight() : plVec3::MakeZero();
     junctionConstants->WaterQualityParams = plVec4(
-      pWaterPass != nullptr ? static_cast<float>(pWaterPass->GetQualitySettings().m_uiScreenSpaceReflectionSteps) : 0.0f, 0.0f, 0.0f, 0.0f);
+      pWaterPass != nullptr ? static_cast<float>(pWaterPass->GetQualitySettings().m_uiScreenSpaceReflectionSteps) : 0.0f, scatter.x, scatter.y, scatter.z);
     float fMaximumTessellation = 1.0f;
     float fTargetEdgePixels = 32.0f;
     float fInteractionTessellation = 1.0f;
@@ -186,6 +187,8 @@ void plWaterRenderer::RenderBatch(const plRenderViewContext& renderViewContext, 
     pContext->SetPushConstants("plWaterDrawConstants", constants);
     bindGroup.BindTexture("WaterNormalTexture", pRenderData->m_hNormalTexture, plResourceAcquireMode::AllowLoadingFallback);
     bindGroup.BindTexture("WaterFoamTexture", pRenderData->m_hFoamTexture, plResourceAcquireMode::AllowLoadingFallback);
+    bindGroup.BindTexture("WaterSecondaryNormalTexture", pRenderData->m_hSecondaryNormalTexture, plResourceAcquireMode::AllowLoadingFallback);
+    bindGroup.BindTexture("WaterSecondaryFoamTexture", pRenderData->m_hSecondaryFoamTexture, plResourceAcquireMode::AllowLoadingFallback);
     bindGroup.BindBuffer("plWaterJunctionConstants", m_hJunctionConstants);
 
     const plUInt32 uiPrimitiveCount = pRenderData->m_hFiniteMesh.IsValid()
@@ -195,7 +198,7 @@ void plWaterRenderer::RenderBatch(const plRenderViewContext& renderViewContext, 
       pContext->BindMeshBuffer(pRenderData->m_hFiniteMesh);
     else
       pContext->BindNullMeshBuffer(plGALPrimitiveTopology::Triangles, uiPrimitiveCount);
-    pContext->DrawMeshBuffer().IgnoreResult();
+    pContext->DrawMeshBuffer(uiPrimitiveCount, pRenderData->m_uiFirstPrimitive).IgnoreResult();
   }
 }
 

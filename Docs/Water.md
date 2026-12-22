@@ -2,6 +2,32 @@
 
 For people who place water in a scene. What the code does is in the source and in the Readme.
 
+## Trying matched waves
+
+Open a Water Profile and choose **Match Gameplay Waves**, or compare a **(matched)** preset with the current
+profile in the Presets panel. Ocean, North Sea, Tropical Lagoon, Mountain Lake and Muddy River each have a
+matched variant. Apply the changes as one undoable edit. Existing assets retain their settings. Binary profile
+version 7 adds Match Gameplay Waves and Shared Scattering. Both load off for versions 1 through 6.
+
+The renderer evaluates the same seeded components as the gameplay query at the undisplaced world XY and
+fixed simulation tick. The base has no lateral displacement. The spectrum adds visual wind waves and chop,
+and interactions still add ripples. Fresh contacts locally suppress the cosmetic displacement. Rivers use the
+flow heading for the world-space base and ribbon coordinates for surface detail. For a matched junction,
+enable the option on both bodies. A mixed pair retains the legacy wave blend.
+
+The Spectrum tab shows the effective bands at the selected preview quality. Low keeps the base alone.
+Balanced allows two 128² cascades, High three 128² and Ultra four 256². Hardware support can lower these
+limits. Four distinct spectra can be visible together. Bodies with the same simulation inputs share a field.
+Visible fields keep their slots, extra bodies keep the base, and newly admitted detail fades in over 0.25 s
+after overflow. History resets on a changed spectrum, world change or time reset.
+
+Use **Fit clarity** to convert a legacy shallow tint to shared extinction at **Refraction Depth**. The fit
+subtracts the fog density from each extinction channel. If the absorption would be outside the allowed range,
+the conversion leaves the profile untouched and Validation explains the issue. Inspect RGB transmission in
+Validation, then enable **Shared Scattering** to use the same direct sunlight integral above and below water.
+Shared Scattering requires Shared Extinction. The fit preserves direct transmission at the reference depth.
+Scattering, reflections and haze still affect the final colour.
+
 ## Matching surface and underwater light
 
 Underwater transmission follows the distance along each camera ray, up to the nearest wall, water exit or distance limit.
@@ -23,6 +49,18 @@ fit at the surface and the original underwater scattering response. Profiles sav
 
 For inspection, set `Water.Debug.JunctionPatches` to 19 for screen-space reflection validity, 20 for perceptual
 roughness or 21 for the resolved environment reflection. Set it back to 0 for the normal view.
+
+| Water.Debug.JunctionPatches | Diagnostic |
+| --- | --- |
+| 22 | Base geometry alone, with signed base height shown in grey |
+| 23 | Signed visual wave displacement above the base, before interaction ripples |
+| 24 | Current compression in red, persistent foam in green and shore wash in blue |
+| 25 | Spectrum slot in red, cascade count in green and matched mode in blue |
+| 26 | Direct RGB transmission through the sampled water path |
+
+The optional **Water.FoamDrift** experiment applies to matched spectra on High. Set it before creating
+the view. It backtraces foam downwind at 3% of dominant phase speed and adds a second R32F history bank
+(0.75 MiB on High). Stationary foam is the default. Both modes use a 4.5 s exponential decay time.
 
 ## Getting water on screen
 
@@ -50,13 +88,15 @@ A profile is the look and the motion of one kind of water. Bodies share profiles
 
 | Setting | What it does |
 | --- | --- |
-| Wave Amplitude | How tall the waves are, in metres. Half of it goes to four regular swells (the ones floating objects follow), half is the standard deviation of the spectrum (the rest of the sea). |
+| Wave Amplitude | Base amplitude in metres. Matched waves keep their full gameplay amplitude at every tier. The FFT receives the remaining variance relative to the legacy sea. A single CPU wave consumes that budget. |
+| CPU Wave Count | Number of seeded components used by queries, from 1 to 16. Matched rendering uses the same count. |
+| Smallest GPU Wavelength | Matched wind waves stop at this wavelength or four cascade texels, whichever is longer. Empty bands contribute no energy. |
 | Base Wavelength | The dominant wave, in metres. Everything scales from it: the spectrum's largest tile is about 25 of these across. |
 | Wave Steepness | How far water is pushed towards the crests. Near 0.25 the sea is rounded, near 0.6 crests are sharp and start to break. |
 | Spectrum Mode | The shape of the sea: JONSWAP (wind sea with a clear dominant wave), Phillips (broader), Analytic (a plain hump around the base wavelength). |
 | GPU Cascade Count | How many scales of waves the spectrum has, 1 to 4. Three is an ocean; a lake needs two and **Enable Lake Spectrum**. Rivers have none. |
 | Wind Direction | Where the waves run to. |
-| Wind Speed | The pace of the four regular swells. Not metres per second: 1 is their natural speed. |
+| Wind Speed | Phase multiplier for the four legacy swells. Matched waves follow the query clock, gravity and wavelength. The value still affects mouth mixing. |
 | Foam Crest Threshold | Foam starts where the surface is squeezed below this (1 is still water). Higher means foam sooner. Foam stays behind the wave that made it and fades over about five seconds. |
 
 **Colour**
@@ -140,5 +180,35 @@ character controller's responsibility; the interactor only reports immersion and
 - **Reflections near the horizon look like bare ground.** A sky-light probe that captures the scene shows the sea bed
   where the sea is, because water is not in it. The surface asks the probe above the horizon to stay clear of it; a
   probe that only captures the sky has no such problem.
-- **A floating object sits wrong on a stormy sea.** Gameplay follows the four regular swells, not the spectrum. The
-  spectrum adds at most about four times its standard deviation (twice the Wave Amplitude) on top.
+- **A floating object sits wrong on a stormy sea.** Compare mode 22 to the gameplay query. The visible mesh
+  interpolates between vertices and the FFT adds cosmetic height. Use mode 23 to isolate that difference.
+  `plWaterSpectrum::GetCosmeticHeightBound` estimates four standard deviations of clearance. It is a statistical estimate.
+
+## Reproducing the gallery
+
+Build WaterTest against the same SDK as the plugin. Run with `-noGui -offscreen 960x540 -renderer Vulkan -filter "^Water Gallery$"`
+or select a single shot group such as `-filter "^Open Ocean Breeze$"`. Each ocean checks the GPU swell
+against 1,024 world positions over 120 ticks. Keep `-offscreen` for unattended GPU tests so the main view
+renders directly to a texture. The `-noGui` option alone hides only the test runner, and `-headless`
+disables rendering. Set the following environment variables to 1 as needed.
+
+| Variable | Effect |
+| --- | --- |
+| PL_WATER_CAPTURE | Write per-sample CPU and GPU height and velocity CSVs, and on/off images in the caustics tests. |
+| PL_WATER_LEGACY_WAVES | Compare the original surface and spectrum at the same camera settings. |
+| PL_WATER_SHARED_EXTINCTION | Fit the beach profile and enable shared scattering. |
+| PL_WATER_MARKER | Place a floating marker at the queried height in the ocean shots. |
+| PL_WATER_CLIP | Save 600 frames at a fixed 60 Hz for each ocean's first view and for the Low and Across views of Rolling Storm. |
+| PL_WATER_DRIFT | Request the experimental High foam history before the gallery view renders. |
+| PL_WATER_LONG_TIMING | Warm up 120 frames and sample 600 per timing row. The CSV reports whole-frame GPU median, P90 and P95 plus wall-clock median. |
+
+Use `-filter "^Rolling Storm$"` to exercise a 5 m amplitude setting and 80 m base wavelength under hazy light.
+The low camera faces the approaching swell and the elevated camera looks across it. The level Horizon view
+checks that a crest hides sky above the image centre at a fixed time. The standard Open Ocean Storm scene
+keeps its original settings. Check the mesh rings for gaps as crests pass.
+
+On oceans with **Match Gameplay Waves** and a GPU spectrum, compressed peaks carry fresh whitecaps.
+Older foam breaks into streaks along the wind. Micro Normal Scale and Strength control additional fine
+ripples when a long wavelength leaves the finest simulation grid too coarse. These details are visual only.
+Atmospheric fog affects the above-water surface. Water uses private depth attachments for overlapping
+waves and volume exits, preserving opaque depth for refraction and later passes.
