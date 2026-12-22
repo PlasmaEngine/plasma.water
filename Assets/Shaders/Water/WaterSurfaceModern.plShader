@@ -975,12 +975,12 @@ float4 main(PS_IN input) : SV_Target0
   const float rayValid = step(1.0e-3, refractedForward);
   const float2 candidateRefractionUVUnclamped = lerp(uv, physicalRefractionUV,
     refractionAmount * refractionDepthFade * refractionGrazingFade * refractionEdgeFade);
-  const float candidateInsideViewport = step(0.0, candidateRefractionUVUnclamped.x) * step(candidateRefractionUVUnclamped.x, 1.0) *
-    step(0.0, candidateRefractionUVUnclamped.y) * step(candidateRefractionUVUnclamped.y, 1.0);
+  // A ray that leaves the screen takes the bed at the screen's edge. Dropping it instead would show the bed straight
+  // behind the pixel, at another depth, along a hard line.
   const float2 candidateRefractionUV = clamp(candidateRefractionUVUnclamped, 0.001, 0.999);
   const float candidateOpaqueDepth = LinearizeZBufferDepth(WaterOpaqueDepth.SampleLevel(PointClampSampler, float3(candidateRefractionUV, eyeIndex), 0).r);
   const float foregroundReject = smoothstep(surfaceLinearDepth + 0.01, surfaceLinearDepth + max(0.1, thickness * 0.08), candidateOpaqueDepth);
-  const float refractionValid = projectionValid * rayValid * transmissionValid * candidateInsideViewport * foregroundReject;
+  const float refractionValid = projectionValid * rayValid * transmissionValid * foregroundReject;
   const float2 refractionUV = lerp(uv, candidateRefractionUV, refractionValid);
   // Scene color is pre-exposed; water shades in absolute radiance and pre-exposes its result.
   const float sceneColorToAbsolute = SceneColorToAbsolute();
