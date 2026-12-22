@@ -373,6 +373,7 @@ void plWaterInteractorComponent::EmitBowWake(plWaterWorldModule& ref_module, con
     plWaterInteraction interaction = source;
     interaction.m_vPosition = (vFrom + (vTo - vFrom) * fShare).GetAsVec2().GetAsVec3(source.m_vPosition.z);
     interaction.m_fStrength = m_fStrength * (fNext - fLast) / m_fRadius;
+    interaction.m_vDirection = vWay.GetAsVec3(0.0f) / deltaTime.AsFloatInSeconds(); // as long as the speed, see plWaterBowWake::MakeEvent
     interaction.m_uiSimulationTick -= plMath::Min<plUInt64>(static_cast<plUInt64>((1.0f - fShare) * fTicks + 0.5f), interaction.m_uiSimulationTick);
     interaction.m_uiSourceSequence = ++m_uiSourceSequence;
     ref_module.AddInteraction(interaction);

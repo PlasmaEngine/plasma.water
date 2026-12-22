@@ -120,7 +120,7 @@ void plWaterBowWake::GetTexels(plDynamicArray<plFloat16Vec2>& out_texels)
 
 float plWaterBowWake::GetWidth(float fRadius, plUInt32 uiAtlasSize)
 {
-  return plMath::Max(0.7f * fRadius, 2.5f * s_fWindowSize / static_cast<float>(plMath::Max(uiAtlasSize, 1u)));
+  return plMath::Max(0.9f * fRadius, 2.5f * s_fWindowSize / static_cast<float>(plMath::Max(uiAtlasSize, 1u)));
 }
 
 float plWaterBowWake::GetLifetime(float fWidth)
@@ -130,10 +130,10 @@ float plWaterBowWake::GetLifetime(float fWidth)
 
 float plWaterBowWake::GetSpacing(float fRadius)
 {
-  return plMath::Max(0.67f * fRadius, 0.5f);
+  return plMath::Max(0.85f * fRadius, 0.5f);
 }
 
-void plWaterBowWake::MakeEvent(const plVec2& vPosition, float fRadius, float fStrength, float fAge, plUInt32 uiAtlasSize, plWaterGpuBowWake& out_event)
+void plWaterBowWake::MakeEvent(const plVec2& vPosition, float fRadius, float fStrength, float fSpeed, float fAge, plUInt32 uiAtlasSize, plWaterGpuBowWake& out_event)
 {
   const float fWidth = GetWidth(fRadius, uiAtlasSize);
   const float fLifetime = GetLifetime(fWidth);
@@ -144,8 +144,10 @@ void plWaterBowWake::MakeEvent(const plVec2& vPosition, float fRadius, float fSt
   const float fAmplitude = -s_fHeightPerRadius * fRadius * fStrength * fFade;
   const float fTime = plMath::Clamp(fAge / plMath::Sqrt(fWidth / s_fGravity) / s_fRange, 0.0f, 1.0f);
   const float fFreshness = 1.0f - plMath::Saturate(fAge / 0.35f);
+  const float fHullStrength = plMath::Saturate(fStrength * fRadius / GetSpacing(fRadius));
+  const float fFoam = fHullStrength * fFade * plMath::SmoothStep(fSpeed, s_fFoamSpeeds[0], s_fFoamSpeeds[1]);
   out_event.PositionWidthTime = plVec4(vPosition.x, vPosition.y, fWidth, fTime);
-  out_event.AmplitudeContact = plVec4(fAmplitude, fRadius, fFreshness * fFreshness * (3.0f - 2.0f * fFreshness), 0.0f);
+  out_event.AmplitudeContact = plVec4(fAmplitude, fRadius, fFreshness * fFreshness * (3.0f - 2.0f * fFreshness), fFoam);
 }
 
 float plWaterBowWake::GetReach(const plWaterGpuBowWake& event)

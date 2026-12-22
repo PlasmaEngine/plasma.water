@@ -20,7 +20,7 @@ namespace
     for (plUInt32 i = uiCount; i-- > 0;)
     {
       const float fDistance = (i + 0.5f) * fSpacing;
-      plWaterBowWake::MakeEvent(plVec2(-fDistance, 0.0f), fRadius, fSpacing / fRadius, fDistance / fSpeed, s_uiAtlas, out_events.ExpandAndGetRef());
+      plWaterBowWake::MakeEvent(plVec2(-fDistance, 0.0f), fRadius, fSpacing / fRadius, fSpeed, fDistance / fSpeed, s_uiAtlas, out_events.ExpandAndGetRef());
     }
   }
 
@@ -187,6 +187,28 @@ PL_CREATE_SIMPLE_TEST(Water, BowWake)
       const double fError = plMath::Sqrt(fDifference / fEnergy);
       PL_TEST_BOOL_MSG(fError < 0.1, "At %.0f m/s: relative error %.4f", fSpeed, fError);
     }
+  }
+
+  PL_TEST_BLOCK(plTestBlock::Enabled, "Only a fast hull leaves foam, and it fades")
+  {
+    auto getFoam = [](float fSpeed, float fAge)
+    {
+      plWaterGpuBowWake event;
+      plWaterBowWake::MakeEvent(plVec2::MakeZero(), 1.5f, GetSpacing(1.5f) / 1.5f, fSpeed, fAge, s_uiAtlas, event);
+      return event.AmplitudeContact.w;
+    };
+    PL_TEST_FLOAT(getFoam(s_fFoamSpeeds[0], 0.0f), 0.0f, 0.0001f);
+    PL_TEST_FLOAT(getFoam(s_fFoamSpeeds[1], 0.0f), 1.0f, 0.0001f);
+    PL_TEST_BOOL(getFoam(4.0f, 0.0f) > 0.1f && getFoam(4.0f, 0.0f) < 0.9f);
+
+    float fPrevious = getFoam(10.0f, 0.0f);
+    for (float fAge = 0.5f; fAge <= GetLifetime(GetWidth(1.5f, s_uiAtlas)); fAge += 0.5f)
+    {
+      const float fFoam = getFoam(10.0f, fAge);
+      PL_TEST_BOOL(fFoam < fPrevious);
+      fPrevious = fFoam;
+    }
+    PL_TEST_BOOL(fPrevious < 0.05f);
   }
 
   PL_TEST_BLOCK(plTestBlock::Enabled, "Tiles list every event that reaches them")

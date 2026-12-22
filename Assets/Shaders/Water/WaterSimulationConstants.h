@@ -35,7 +35,7 @@ struct PL_SHADER_STRUCT plWaterGpuInteraction
 struct PL_SHADER_STRUCT plWaterGpuBowWake
 {
   FLOAT4(PositionWidthTime); // xy: world position, z: width of the push (m), w: age as a share of the table's times
-  FLOAT4(AmplitudeContact);  // x: height at the origin of the table (m), y: hull radius (m), z: strength of the contact spot, w: unused
+  FLOAT4(AmplitudeContact);  // x: height at the origin of the table (m), y: hull radius (m), z: strength of the contact spot, w: foam it leaves
 };
 
 CONSTANT_BUFFER(plWaterSimulationConstants, 5)

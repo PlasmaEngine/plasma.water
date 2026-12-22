@@ -208,7 +208,10 @@ Radius and speed makes: wider when slow, narrow and long when fast, and it lasts
 width as the radius. Strength scales the height, and so does `Water.Interaction.BowWakeGain` for all of them. Entering
 the water still makes a splash ring.
 
-Balanced keeps 128 live wake events, High 256 and Ultra 512. A hull of 1.5 m radius at 8 m/s uses about 80. Near the limit
+From about 2 m/s the hull also leaves churned water behind it, which reaches full strength at 7 m/s and fades with the
+wake. It uses the body's own foam look.
+
+Balanced keeps 128 live wake events, High 256 and Ultra 512. A hull of 1.5 m radius at 8 m/s uses about 60. Near the limit
 the oldest parts fade out first. Low and Android draw the simple rings of the Wake type instead. A wake is drawn within 50 m
 of the view's focus and fades out before that edge. The other interaction types are unchanged.
 

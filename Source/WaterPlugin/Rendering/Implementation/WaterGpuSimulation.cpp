@@ -518,7 +518,7 @@ void plWaterGpuSimulation::UploadBowWakes(const plRenderGraphContext& ctx, plRen
     const float fRank = static_cast<float>(events.GetCount() - 1 - i) / static_cast<float>(uiBudget);
     const float fBudgetFade = plMath::Saturate((1.0f - fRank) * 4.0f);
     const float fAge = plMath::Max(static_cast<float>(fNow - live.m_fBirthSeconds), 0.0f);
-    plWaterBowWake::MakeEvent(live.m_vPosition.GetAsVec2(), live.m_fRadius, live.m_fStrength * fGain * fBudgetFade, fAge, m_Quality.m_uiInteractionAtlasSize, events[i]);
+    plWaterBowWake::MakeEvent(live.m_vPosition.GetAsVec2(), live.m_fRadius, live.m_fStrength * fGain * fBudgetFade, live.m_vDirection.GetLength(), fAge, m_Quality.m_uiInteractionAtlasSize, events[i]);
 
     const plVec2 vPosition = live.m_vPosition.GetAsVec2();
     const plVec2 vReach(plWaterBowWake::GetReach(events[i]));

@@ -22,7 +22,9 @@ namespace plWaterBowWake
   constexpr float s_fDecaySeconds = 4.0f;
   constexpr float s_fLongestLifetime = 10.0f;
   /// Metres of height per metre of hull radius for an event of strength one.
-  constexpr float s_fHeightPerRadius = 0.35f;
+  constexpr float s_fHeightPerRadius = 0.4f;
+  /// A hull starts to leave foam at the first speed and leaves all of it from the second one on (m/s).
+  constexpr float s_fFoamSpeeds[2] = {2.0f, 7.0f};
 
   struct Table
   {
@@ -44,9 +46,10 @@ namespace plWaterBowWake
   PL_WATER_DLL float GetSpacing(float fRadius);
 
   /// \brief An event at one moment. Strength is a hull's strength times the distance to its last event over its radius.
+  /// Speed is the hull's, in metres per second, and only decides how much foam it leaves.
   ///
   /// The event is over when out_event has no amplitude.
-  PL_WATER_DLL void MakeEvent(const plVec2& vPosition, float fRadius, float fStrength, float fAge, plUInt32 uiAtlasSize, plWaterGpuBowWake& out_event);
+  PL_WATER_DLL void MakeEvent(const plVec2& vPosition, float fRadius, float fStrength, float fSpeed, float fAge, plUInt32 uiAtlasSize, plWaterGpuBowWake& out_event);
 
   /// Distance in metres that an event reaches.
   PL_WATER_DLL float GetReach(const plWaterGpuBowWake& event);
