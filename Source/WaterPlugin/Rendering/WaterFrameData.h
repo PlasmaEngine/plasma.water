@@ -55,6 +55,7 @@ public:
   float m_fMaxUnderwaterDistance = 80.0f;
   float m_fSimulationTime = 0.0f;
   plUInt64 m_uiSimulationTick = 0;
+  bool m_bWindWaveQueries = false; ///< Gameplay sees the wind sea too, see plWaterWorldModule::SetWindWaveQueries.
   float m_fUnderwaterFogDensity = 0.06f;
   float m_fSharedExtinctionWeight = 0.0f;
   float m_fUnderwaterScattering = 0.65f;

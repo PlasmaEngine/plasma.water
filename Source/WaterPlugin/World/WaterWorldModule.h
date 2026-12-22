@@ -5,6 +5,7 @@
 #include <Foundation/Math/BoundingBox.h>
 #include <Foundation/Math/Transform.h>
 #include <Foundation/Threading/Mutex.h>
+#include <Foundation/Types/UniquePtr.h>
 #include <GameEngine/Interfaces/WaterWorldModule.h>
 #include <RendererCore/Debug/DebugRenderer.h>
 #include <RendererCore/Meshes/MeshBufferResource.h>
@@ -12,6 +13,7 @@
 #include <WaterPlugin/Resources/WaterProfileResource.h>
 #include <WaterPlugin/Utils/WaterGeometry.h>
 #include <WaterPlugin/WaterPluginDLL.h>
+#include <WaterPlugin/World/WaterWindWaves.h>
 
 class plOceanComponent;
 struct plWaterAttachmentAnchor;
@@ -207,8 +209,8 @@ public:
   virtual plUInt64 CopyInteractionsSince(plUInt64 uiAfterSequence, plDynamicArray<plWaterInteraction>& out_interactions) const override;
 
   /// Finds the first crossing of the deterministic CPU surface along a normalized ray, in either direction.
-  /// Searches body bounds in at most 10 cm steps and refines crossings to 1 mm. GPU-only ripples/FFT are excluded,
-  /// as with TrySampleSurface. Features narrower than the search step are not guaranteed to intersect.
+  /// Searches body bounds in at most 10 cm steps and refines crossings to 1 mm. Ripples are excluded, and the wind sea
+  /// follows SetWindWaveQueries, as with TrySampleSurface. Features narrower than the search step are not guaranteed to intersect.
   bool RaycastSurface(const plVec3& vStart, const plVec3& vDirection, float fDistance,
     plWaterSurfaceResult& out_result, float& out_fDistance) const;
 
@@ -216,6 +218,19 @@ public:
   /// function of this clock, so a test that compares pictures calls it to make a scene look the same whatever ran
   /// before it, and a test of what water looks like after ten minutes sets it to ten minutes.
   void ResetSimulationClock(plTime startTime = plTime::MakeZero());
+
+  /// \brief Makes every query that includes waves follow the drawn wind sea too, as if it had set
+  /// plWaterQueryFlags::IncludeWindWaves. Starts out as the cvar Water.Query.WindWaves, which is off.
+  ///
+  /// Buoyancy and swimming then sit on the surface that Balanced and higher tiers draw. Low and Android draw the swell
+  /// alone, so switch it on for a multiplayer session only when no client uses those, and on the server and all clients
+  /// alike: it changes what a query returns.
+  void SetWindWaveQueries(bool bEnable);
+  bool GetWindWaveQueries() const { return m_bWindWaveQueries; }
+
+  /// \brief Standard deviation in metres of the drawn waves that a query with wind waves still leaves out. Zero for a
+  /// body that has no matched wind sea.
+  float GetWindWaveResidual(plWaterBodyId bodyId) const;
 
   /// \brief Debug-display only: the frame-data extractor of a primary (main/editor) view publishes the center
   /// of the currently valid 100 m interaction window here so Water.Debug.ShowInteractions can draw it.
@@ -264,6 +279,7 @@ private:
     plWaterBodySnapshot m_Data;
     plVec4 m_Swell[16];             ///< Relative angle, wave number, phase offset, weight.
     plUInt32 m_uiSwellSteps[16] = {}; ///< Phase steps per tick, see plWaterSpectrum.
+    plUInt64 m_uiWindWaveKey = 0;     ///< Zero for a body without a matched wind sea.
     plUInt32 m_uiGeneration = 1;
     bool m_bInUse = false;
   };
@@ -308,6 +324,9 @@ private:
   static void EvaluateWaves(const BodySlot& slot, const plVec2& position, const plVec2& primaryDirection,
     float fAmplitudeScale, plUInt64 uiSimulationTick,
     float& out_fHeight, plVec3& out_normal, plVec3& out_velocity);
+  bool IncludesWindWaves(const plWaterSurfaceQuery& query) const;
+  plWaterWindWaves& AcquireWindWaves(const BodySlot& slot) const;
+  void ReleaseUnusedWindWaves();
   void FlushPendingInteractions();
   void DrawDebug() const;
 
@@ -345,4 +364,15 @@ private:
   plArrayPtr<const plDebugRenderer::Line> GetDebugBodyLines(plUInt32 uiSlot, const BodySlot& slot, const plColor& color) const;
 
   mutable plDynamicArray<DebugBodyLines> m_DebugBodyLines; ///< by body slot; empty while the overlay is off
+
+  struct WindWaveEntry
+  {
+    plUniquePtr<plWaterWindWaves> m_pWaves;
+    plUInt64 m_uiLastUse = 0;
+  };
+  /// The wind seas that queries asked for, about 2 MB each. Built by the first query that needs one.
+  static constexpr plUInt32 s_uiMaxWindWaves = 4;
+  mutable plHybridArray<WindWaveEntry, s_uiMaxWindWaves> m_WindWaves;
+  mutable plUInt64 m_uiWindWaveUses = 0;
+  bool m_bWindWaveQueries = false;
 };

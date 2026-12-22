@@ -183,6 +183,24 @@ produce the surface ripple; a game can spawn its own splash particles at the sam
 `plWaterInteractorComponent` on a character provides entry splashes and movement wakes. Swimming remains the
 character controller's responsibility; the interactor only reports immersion and emits disturbances.
 
+### Floating on the visible sea
+
+Queries return the swell, which every tier draws, including Low and Android. The wind sea on top is visual: on a rough
+sea a boat can sit up to a metre off the surface that High shows. With wind wave queries, water height, normal and
+velocity also follow the longer wind waves, and the sideways push of the crests is taken into account:
+
+- For one query, add `plWaterQueryFlags::IncludeWindWaves`.
+- For a whole session, call `plWaterWorldModule::SetWindWaveQueries(true)` or start the world with the cvar
+  `Water.Query.WindWaves` on. Buoyancy, swimming, ray casts and the camera's underwater test then all follow it.
+
+Turn it on only when every client draws the wind sea, which means Balanced or higher and no Android client, and set the
+same value on the server and on all clients. It needs no GPU, so a dedicated server can run it, and the result depends
+on the profile and the tick alone. It applies to oceans, and to lakes with Enable Lake Spectrum, whose profile has Match
+Gameplay Waves on. It is off by default.
+
+What remains is the shortest waves, which the query leaves out: `GetWindWaveResidual` gives their standard deviation.
+Interaction ripples and wakes are never part of a query. Each sea costs about 2 MB and one transform per tick that is asked for.
+
 ## Things that go wrong
 
 - **A river is missing a piece in a tight bend.** It bends more tightly than it is wide. The log names the body and
@@ -193,6 +211,7 @@ character controller's responsibility; the interactor only reports immersion and
   probe that only captures the sky has no such problem.
 - **A floating object sits wrong on a stormy sea.** Compare mode 22 to the gameplay query. The visible mesh
   interpolates between vertices and the FFT adds cosmetic height. Use mode 23 to isolate that difference.
+  Wind wave queries (above) close most of it.
   `plWaterSpectrum::GetCosmeticHeightBound` estimates four standard deviations of clearance. It is a statistical estimate.
 
 ## Reproducing the gallery

@@ -23,6 +23,8 @@ plCVarBool cvar_WaterDebugShowJunctions("Water.Debug.ShowJunctions", false, plCV
 plCVarBool cvar_WaterDebugShowInteractions("Water.Debug.ShowInteractions", false, plCVarFlags::Default, "Shows recent splash and wake events, faded by age.");
 plCVarBool cvar_WaterDebugStitch("Water.Debug.Stitch", false, plCVarFlags::Default,
   "Shows how rivers, lakes and the ocean are stitched: mouth lines with their shared vertex counts, junctions that were left out, and the profile weights on the water itself.");
+plCVarBool cvar_WaterQueryWindWaves("Water.Query.WindWaves", false, plCVarFlags::Default,
+  "What new worlds start with: water queries, and with them buoyancy, also follow the longer waves of the drawn wind sea. For sessions where every client draws it (Balanced and up).");
 plCVarBool cvar_WaterDebugShowUnderwaterVolumes("Water.Debug.ShowUnderwaterVolumes", false, plCVarFlags::Default, "Shows finite underwater proxy bounds.");
 
 // clang-format off
@@ -149,6 +151,7 @@ namespace
 
 plWaterWorldModule::plWaterWorldModule(plWorld* pWorld)
   : plWaterWorldModuleInterface(pWorld)
+  , m_bWindWaveQueries(cvar_WaterQueryWindWaves)
 {
 }
 
@@ -550,9 +553,11 @@ void plWaterWorldModule::UnregisterBody(plWaterBodyId& inout_bodyId)
     BodySlot& slot = m_Bodies[inout_bodyId.m_uiIndex];
     slot.m_bInUse = false;
     slot.m_Data = plWaterBodySnapshot();
+    slot.m_uiWindWaveKey = 0;
     ++slot.m_uiGeneration;
     if (slot.m_uiGeneration == 0)
       slot.m_uiGeneration = 1;
+    ReleaseUnusedWindWaves();
 
     for (JunctionSlot& junction : m_Junctions)
     {
@@ -927,6 +932,9 @@ void plWaterWorldModule::PrepareBody(BodySlot& slot, const plWaterBodyDescriptor
   if (descriptor.m_bOverrideWaveAmplitude)
     slot.m_Data.m_Profile.m_fWaveAmplitude = plMath::Max(descriptor.m_fWaveAmplitudeOverride, 0.0f);
   BuildWaterSwell(slot.m_Data.m_Profile, slot.m_Swell, slot.m_uiSwellSteps);
+  const bool bWindSea = descriptor.m_Type == plWaterBodyType::Ocean || (descriptor.m_Type == plWaterBodyType::Lake && slot.m_Data.m_Profile.m_bEnableLakeSpectrum);
+  slot.m_uiWindWaveKey = bWindSea ? plWaterWindWaves::ComputeKey(slot.m_Data.m_Profile) : 0;
+  ReleaseUnusedWindWaves();
 
   if (descriptor.m_Type == plWaterBodyType::Ocean)
   {
@@ -1371,7 +1379,9 @@ bool plWaterWorldModule::RaycastSurface(const plVec3& vStart, const plVec3& vDir
       continue;
 
     // Clip the search to this body's bounds without copying meshes or querying unrelated bodies at each step.
-    const auto& bounds = slot.m_Data.m_WorldBounds;
+    plBoundingBox bounds = slot.m_Data.m_WorldBounds;
+    if (m_bWindWaveQueries && slot.m_uiWindWaveKey != 0)
+      bounds.Grow(plVec3(0.0f, 0.0f, plWaterSpectrum::GetCosmeticHeightBound(slot.m_Data.m_Profile)));
     float fBegin = 0.0f;
     float fEnd = fClosest;
     for (plUInt32 axis = 0; axis < 3; ++axis)
@@ -1521,7 +1531,22 @@ bool plWaterWorldModule::SampleBody(const BodySlot& slot, const plWaterSurfaceQu
   {
     const plVec2 primaryDirection = body.m_Type == plWaterBodyType::River ? NormalizeOr(flow.GetAsVec2(), slot.m_Data.m_Profile.m_vWindDirection)
                                                                           : slot.m_Data.m_Profile.m_vWindDirection;
-    EvaluateWaves(slot, query.m_vPosition.GetAsVec2(), primaryDirection, fWaveAttenuation, uiSimulationTick, fWaveHeight, waveNormal, waveVelocity);
+    plVec2 vStillPosition = query.m_vPosition.GetAsVec2();
+    plWaterWindWaves* pWindWaves = slot.m_uiWindWaveKey != 0 && fWaveAttenuation > 0.0f && IncludesWindWaves(query) ? &AcquireWindWaves(slot) : nullptr;
+    // The wind sea also moves the surface sideways. The swell is drawn at the point the water came from.
+    if (pWindWaves != nullptr)
+      vStillPosition = pWindWaves->FindStillPosition(vStillPosition, fWaveAttenuation, uiSimulationTick);
+
+    EvaluateWaves(slot, vStillPosition, primaryDirection, fWaveAttenuation, uiSimulationTick, fWaveHeight, waveNormal, waveVelocity);
+
+    if (pWindWaves != nullptr)
+    {
+      const plWaterWindWaves::Sample wind = pWindWaves->Evaluate(vStillPosition, uiSimulationTick);
+      fWaveHeight += wind.m_vDisplacement.z * fWaveAttenuation;
+      waveVelocity.z += wind.m_fVerticalVelocity * fWaveAttenuation;
+      const plVec2 vGradient = waveNormal.GetAsVec2() / -waveNormal.z + wind.m_vGradient * fWaveAttenuation;
+      waveNormal = plVec3(-vGradient.x, -vGradient.y, 1.0f).GetNormalized();
+    }
   }
 
   fSurfaceHeight += fWaveHeight;
@@ -1545,6 +1570,66 @@ bool plWaterWorldModule::SampleBody(const BodySlot& slot, const plWaterSurfaceQu
   out_result.m_fAngularDrag = slot.m_Data.m_Profile.m_fAngularDrag;
   out_result.m_uiSimulationTick = uiSimulationTick;
   return true;
+}
+
+bool plWaterWorldModule::IncludesWindWaves(const plWaterSurfaceQuery& query) const
+{
+  return m_bWindWaveQueries || query.m_Flags.IsSet(plWaterQueryFlags::IncludeWindWaves);
+}
+
+plWaterWindWaves& plWaterWorldModule::AcquireWindWaves(const BodySlot& slot) const
+{
+  ++m_uiWindWaveUses;
+  for (WindWaveEntry& entry : m_WindWaves)
+  {
+    if (entry.m_pWaves->GetKey() == slot.m_uiWindWaveKey)
+    {
+      entry.m_uiLastUse = m_uiWindWaveUses;
+      return *entry.m_pWaves;
+    }
+  }
+
+  if (m_WindWaves.GetCount() == s_uiMaxWindWaves)
+  {
+    plUInt32 uiOldest = 0;
+    for (plUInt32 i = 1; i < m_WindWaves.GetCount(); ++i)
+    {
+      if (m_WindWaves[i].m_uiLastUse < m_WindWaves[uiOldest].m_uiLastUse)
+        uiOldest = i;
+    }
+    m_WindWaves.RemoveAtAndSwap(uiOldest);
+  }
+
+  WindWaveEntry& entry = m_WindWaves.ExpandAndGetRef();
+  entry.m_pWaves = PL_DEFAULT_NEW(plWaterWindWaves, slot.m_Data.m_Profile);
+  entry.m_uiLastUse = m_uiWindWaveUses;
+  return *entry.m_pWaves;
+}
+
+void plWaterWorldModule::ReleaseUnusedWindWaves()
+{
+  for (plUInt32 i = m_WindWaves.GetCount(); i-- > 0;)
+  {
+    bool bUsed = false;
+    for (const BodySlot& slot : m_Bodies)
+      bUsed |= slot.m_bInUse && slot.m_uiWindWaveKey == m_WindWaves[i].m_pWaves->GetKey();
+    if (!bUsed)
+      m_WindWaves.RemoveAtAndSwap(i);
+  }
+}
+
+void plWaterWorldModule::SetWindWaveQueries(bool bEnable)
+{
+  PL_LOCK(m_Mutex);
+  m_bWindWaveQueries = bEnable;
+}
+
+float plWaterWorldModule::GetWindWaveResidual(plWaterBodyId bodyId) const
+{
+  PL_LOCK(m_Mutex);
+  if (!IsBodyIdValid(bodyId) || m_Bodies[bodyId.m_uiIndex].m_uiWindWaveKey == 0)
+    return 0.0f;
+  return AcquireWindWaves(m_Bodies[bodyId.m_uiIndex]).GetResidualDeviation();
 }
 
 bool plWaterWorldModule::IsExcluded(const BodySlot& slot, const plWaterSurfaceQuery& query) const

@@ -738,6 +738,8 @@ void plWaterSurfacePass::FetchPerFrameWaterData(const plRenderViewContext& rende
         m_uiActiveUnderwaterBodyId = pFrameData->m_uiActiveBodyId;
       m_vInteractionWindowParams.x = pFrameData->m_vInteractionWindowCenter.x;
       m_vInteractionWindowParams.y = pFrameData->m_vInteractionWindowCenter.y;
+      if (pFrameData->m_bWindWaveQueries)
+        m_vInteractionWindowParams.w *= 2.0f;
       m_vCausticFallbackBounds = pFrameData->m_vCausticFallbackBounds;
       m_vCausticFallbackCenterHeightValidity = plVec4(pFrameData->m_vCausticFallbackCenter.x,
         pFrameData->m_vCausticFallbackCenter.y, pFrameData->m_fCausticFallbackSurfaceHeight,
