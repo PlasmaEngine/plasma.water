@@ -251,6 +251,11 @@ The low camera faces the approaching swell and the elevated camera looks across 
 checks that a crest hides sky above the image centre at a fixed time. The standard Open Ocean Storm scene
 keeps its original settings. Check the mesh rings for gaps as crests pass.
 
+Use `-filter "^Bay$"` for a small scene with an island, a motor boat that leaves a wake and two rows of buoys. White
+buoys follow a query of the swell, orange buoys follow the wind waves as well. It also shows the same moment on every
+tier. PL_WATER_CLIP saves 240 frames of its wake and buoy views, and PL_WATER_WAKE_GAIN sets the height of the wake as a
+whole number, where 0 turns it off.
+
 On oceans with **Match Gameplay Waves** and a GPU spectrum, compressed peaks carry fresh whitecaps.
 Older foam breaks into streaks along the wind. Micro Normal Scale and Strength control additional fine
 ripples when a long wavelength leaves the finest simulation grid too coarse. These details are visual only.
