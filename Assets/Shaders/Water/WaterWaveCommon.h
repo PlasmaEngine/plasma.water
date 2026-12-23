@@ -93,7 +93,7 @@ float4 SampleWaterInteraction(Texture2DArray atlas, float2 worldXY, float4 windo
     return 0.0;
 
   const float2 uv = frac(worldXY * 0.01 + 0.5);
-  // Channels: x = ripple height (m), y = recent contact, zw = slope in the 'height per 512-atlas-texel' convention.
+  // Channels: x = ripple height (m), y = recent contact, or minus the foam of a bow wake, zw = slope in the 'height per 512-atlas-texel' convention.
   // DecodeWaterInteractionGradient converts zw back to a physical world-space height gradient.
   return atlas.SampleLevel(LinearSampler, float3(uv, 0), 0);
 }

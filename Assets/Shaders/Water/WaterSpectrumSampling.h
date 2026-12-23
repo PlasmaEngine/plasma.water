@@ -13,27 +13,14 @@ float WaterFoamDecay(float coverage, float elapsed)
   return saturate(coverage) * exp(-elapsed / 4.5);
 }
 
-uint HashWaterSpectrum(uint value)
-{
-  value ^= value >> 16;
-  value *= 0x7feb352du;
-  value ^= value >> 15;
-  value *= 0x846ca68bu;
-  return value ^ (value >> 16);
-}
-
 // Two independent normal deviates for one wave vector.
 float2 WaterGaussianPair(int2 waveIndex, uint seed)
 {
-  const uint h0 = HashWaterSpectrum(uint(waveIndex.x + 32768) ^ (HashWaterSpectrum(uint(waveIndex.y + 32768) ^ seed) * 0x9e3779b9u));
-  const uint h1 = HashWaterSpectrum(h0 ^ 0x68bc21ebu);
-  const float u0 = (float(h0 >> 8) + 1.0) / 16777217.0;
-  const float u1 = float(h1 >> 8) / 16777216.0;
-  const float radius = sqrt(-2.0 * log(u0));
+  const uint waveHash = WaterWaveHash(waveIndex.x, waveIndex.y, seed);
   float s;
   float c;
-  sincos(6.2831853 * u1, s, c);
-  return float2(radius * c, radius * s);
+  sincos(WaterGaussianAngle(waveHash), s, c);
+  return float2(c, s) * WaterGaussianRadius(waveHash);
 }
 
 // The amplitude of one wave of the lattice before time is applied.

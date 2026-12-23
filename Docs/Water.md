@@ -15,6 +15,17 @@ and interactions still add ripples. Fresh contacts locally suppress the cosmetic
 flow heading for the world-space base and ribbon coordinates for surface detail. For a matched junction,
 enable the option on both bodies. A mixed pair retains the legacy wave blend.
 
+Matched wind waves are the same on every tier that draws them. Balanced, High and Ultra share the large tiles, with
+the same waves at the same height in the same place, and a lower tier only leaves out the shortest ones. So a player
+on Balanced and one on Ultra see the same crests, and changing the quality keeps the sea. Their phases advance in whole
+steps per simulation tick and stay exact however long a world runs. The pattern repeats after 4.85 hours. Small surface
+detail (micro normals, foam drift) and profiles without Match Gameplay Waves still use the running time as a float.
+
+The shared tiles come at a price on Ultra: its second tile carries more of the waves than it does without the option, so
+the sea repeats sooner at that scale (70 m with the Ocean preset, 235 m with North Sea), as it does on High. Matched
+waves also sit half a texel away from where the same seed puts them without the option, because that is where the
+gameplay query expects them.
+
 The Spectrum tab shows the effective bands at the selected preview quality. Low keeps the base alone.
 Balanced allows two 128² cascades, High three 128² and Ultra four 256². Hardware support can lower these
 limits. Four distinct spectra can be visible together. Bodies with the same simulation inputs share a field.
@@ -172,6 +183,38 @@ produce the surface ripple; a game can spawn its own splash particles at the sam
 `plWaterInteractorComponent` on a character provides entry splashes and movement wakes. Swimming remains the
 character controller's responsibility; the interactor only reports immersion and emits disturbances.
 
+### Floating on the visible sea
+
+Queries return the swell, which every tier draws, including Low and Android. The wind sea on top is visual: on a rough
+sea a boat can sit up to a metre off the surface that High shows. With wind wave queries, water height, normal and
+velocity also follow the longer wind waves, and the sideways push of the crests is taken into account:
+
+- For one query, add `plWaterQueryFlags::IncludeWindWaves`.
+- For a whole session, call `plWaterWorldModule::SetWindWaveQueries(true)` or start the world with the cvar
+  `Water.Query.WindWaves` on. Buoyancy, swimming, ray casts and the camera's underwater test then all follow it.
+
+Turn it on only when every client draws the wind sea, which means Balanced or higher and no Android client, and set the
+same value on the server and on all clients. It needs no GPU, so a dedicated server can run it, and the result depends
+on the profile and the tick alone. It applies to oceans, and to lakes with Enable Lake Spectrum, whose profile has Match
+Gameplay Waves on. It is off by default.
+
+What remains is the shortest waves, which the query leaves out: `GetWindWaveResidual` gives their standard deviation.
+Interaction ripples and wakes are never part of a query. Each sea costs about 2 MB and one transform per tick that is asked for.
+
+### Boat wakes
+
+Set a **Water Interactor**'s Interaction Type to **Bow Wake** for a hull. It leaves the V of waves that a boat of that
+Radius and speed makes: wider when slow, narrow and long when fast, and it lasts for up to ten seconds. Use the hull's half
+width as the radius. Strength scales the height, and so does `Water.Interaction.BowWakeGain` for all of them. Entering
+the water still makes a splash ring.
+
+From about 2 m/s the hull also leaves churned water behind it, which reaches full strength at 7 m/s and fades with the
+wake. It uses the body's own foam look.
+
+Balanced keeps 128 live wake events, High 256 and Ultra 512. A hull of 1.5 m radius at 8 m/s uses about 60. Near the limit
+the oldest parts fade out first. Low and Android draw the simple rings of the Wake type instead. A wake is drawn within 50 m
+of the view's focus and fades out before that edge. The other interaction types are unchanged.
+
 ## Things that go wrong
 
 - **A river is missing a piece in a tight bend.** It bends more tightly than it is wide. The log names the body and
@@ -182,6 +225,7 @@ character controller's responsibility; the interactor only reports immersion and
   probe that only captures the sky has no such problem.
 - **A floating object sits wrong on a stormy sea.** Compare mode 22 to the gameplay query. The visible mesh
   interpolates between vertices and the FFT adds cosmetic height. Use mode 23 to isolate that difference.
+  Wind wave queries (above) close most of it.
   `plWaterSpectrum::GetCosmeticHeightBound` estimates four standard deviations of clearance. It is a statistical estimate.
 
 ## Reproducing the gallery
@@ -206,6 +250,11 @@ Use `-filter "^Rolling Storm$"` to exercise a 5 m amplitude setting and 80 m bas
 The low camera faces the approaching swell and the elevated camera looks across it. The level Horizon view
 checks that a crest hides sky above the image centre at a fixed time. The standard Open Ocean Storm scene
 keeps its original settings. Check the mesh rings for gaps as crests pass.
+
+Use `-filter "^Bay$"` for a small scene with an island, a motor boat that leaves a wake and two rows of buoys. White
+buoys follow a query of the swell, orange buoys follow the wind waves as well. It also shows the same moment on every
+tier. PL_WATER_CLIP saves 240 frames of its wake and buoy views, and PL_WATER_WAKE_GAIN sets the height of the wake as a
+whole number, where 0 turns it off.
 
 On oceans with **Match Gameplay Waves** and a GPU spectrum, compressed peaks carry fresh whitecaps.
 Older foam breaks into streaks along the wind. Micro Normal Scale and Strength control additional fine

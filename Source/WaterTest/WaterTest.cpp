@@ -1,5 +1,6 @@
 #include <WaterTest/WaterTestPCH.h>
 
+#include <Foundation/Configuration/CVar.h>
 #include <Foundation/Configuration/Plugin.h>
 #include <Foundation/IO/FileSystem/FileSystem.h>
 #include <Foundation/Strings/StringBuilder.h>
@@ -16,6 +17,13 @@
 
 void plWaterTestApplication::Init_LoadRequiredPlugins()
 {
+  // The tests build their world in code. It has to simulate from the first frame, without a loading cover.
+  for (const char* szName : {"Loading.PIE.WaitForRT", "Loading.FreezeSimulationDuringSettle"})
+  {
+    if (auto* pCVar = static_cast<plCVarBool*>(plCVar::FindCVarByName(szName)))
+      *pCVar = false;
+  }
+
   // The renderer and compiler are SDK plugins. They load before the project's package search roots.
   plPlugin::AddPluginSearchRoot(PL_WATERTEST_STRINGIZE(PL_WATERTEST_SDK_BIN_DIR));
   plGameEngineTestApplication::Init_LoadRequiredPlugins();

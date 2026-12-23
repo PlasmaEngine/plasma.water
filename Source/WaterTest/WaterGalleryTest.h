@@ -20,6 +20,7 @@ public:
     ShadedCove,  ///< A cliff between a low sun and the water: what water does in shadow.
     RiverNetwork, ///< A lake, a river that leaves it and reaches the sea: junctions at both ends of one river.
     RiverBend,   ///< A river through two bends: flow direction, detail and foam advection.
+    Bay,         ///< An island, a boat with a bow wake and buoys that float on the swell or on the drawn sea.
   };
 
   struct Shot
@@ -30,6 +31,9 @@ public:
     plInt32 m_iDebugMode = 0; ///< Water.Debug.JunctionPatches while the shot is taken: a shading term instead of the picture.
     bool m_bWireframe = false; ///< The view's wireframe mode, for looking at the mesh itself.
     float m_fClockSeconds = -1.0f; ///< Sets the water's clock to this before the shot settles. Negative: leave it running.
+    bool m_bFollowBoat = false;    ///< Position and target are relative to the boat of the bay.
+    plInt32 m_iSettleFrames = 0;   ///< Zero for the usual number.
+    plInt32 m_iTier = -1;          ///< Water.Quality from this shot on. Negative: leave it.
   };
 
   plResult SetupScene(Scene scene, plUInt32 uiVariant, bool bCapture);
@@ -40,6 +44,8 @@ public:
   bool CheckSceneIsValid();
   void CheckSwellAgainstQueries();
   void UpdateMarker();
+  /// Moves the boat one frame along its course and puts it and the buoys on the water.
+  void UpdateBay();
 
   /// Saves the last screenshot as <output>/Gallery/<name>.png.
   plResult SaveShot(plStringView sName);
@@ -54,9 +60,23 @@ private:
   void AddTerrain(const char* szName, const plVec2& vMin, const plVec2& vMax, float fCellSize, const plDelegate<float(const plVec2&)>& height);
   plGameObject* AddWaterBody(const char* szName, plWaterBodyType::Enum type, const plWaterProfileResourceHandle& hProfile, plArrayPtr<const plVec3> spline, bool bClosed, float fHeight = 0.0f, float fOceanPatchSize = 32.0f);
   void AddJunction(plGameObject* pRiver, plGameObject* pOther, const plVec3& vPosition, bool bRiverEnd);
+  void AddBoat();
+  void AddBuoy(const plVec2& vPosition, bool bDrawnSea);
+  /// The surface at a position for the next world update.
+  bool SampleSurface(const plVec2& vPosition, bool bDrawnSea, plWaterSurfaceResult& out_result) const;
   void AddSunAndSky(const plVec3& vToSun, float fLux, bool bOvercast = false);
 
+  struct Buoy
+  {
+    plGameObjectHandle m_hObject;
+    plVec2 m_vPosition;
+    bool m_bDrawnSea = false;
+  };
+
   plMeshResourceHandle m_hBoxMesh;
+  plGameObjectHandle m_hBoat;
+  plDynamicArray<Buoy> m_Buoys;
+  plUInt32 m_uiBoatFrame = 0;
   plGameObjectHandle m_hMarker;
   plDynamicArray<plMeshResourceHandle> m_TerrainMeshes;
   plUInt32 m_uiTerrainCounter = 0;
@@ -84,6 +104,7 @@ protected:
     RiverBend,
     TierTiming,
     RollingStorm,
+    Bay,
   };
 
   virtual void SetupSubTests() override;

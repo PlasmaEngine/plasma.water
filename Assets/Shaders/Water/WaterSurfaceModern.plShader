@@ -322,6 +322,7 @@ Texture2DArray WaterOpaqueDepth BIND_GROUP(BG_RENDER_PASS);
 // rest of them become normals.
 Texture2DArray WaterSpectrumDisplacement BIND_GROUP(BG_RENDER_PASS);
 Texture2DArray WaterSpectrumSlope BIND_GROUP(BG_RENDER_PASS);
+Texture2DArray WaterInteractionAtlas BIND_GROUP(BG_RENDER_PASS);
 
 // What the spectrum adds to a pixel beyond what its vertices already hold.
 struct WaterSpectrumDetail
@@ -853,9 +854,8 @@ float4 main(PS_IN input) : SV_Target0
   const float2 primaryFlowVelocity = EvaluateWaterDetailVelocity(profileA, flowTangent);
   const float2 secondaryFlowVelocity = EvaluateWaterDetailVelocity(profileB, flowTangent);
 
-  // Interaction data is deliberately absent from the pixel stage. Its only visible contribution is the
-  // displaced vertex position and coherent vertex normal produced above; no atlas-shaped shading is painted
-  // over the resulting geometry.
+  // The heights and slopes of interactions are deliberately absent from the pixel stage. They only show in the
+  // displaced vertex position and coherent vertex normal produced above. The pixels read nothing but wake foam.
   // Use the mesh's unperturbed blend and footprint when subtracting the vertex slopes.
   const uint spectrumLayers = GET_PUSH_CONSTANT(plWaterDrawConstants, PatchParams).y;
 #if WATER_GEOMETRY_SOURCE == WATER_GEOMETRY_SOURCE_FINITE
@@ -975,12 +975,12 @@ float4 main(PS_IN input) : SV_Target0
   const float rayValid = step(1.0e-3, refractedForward);
   const float2 candidateRefractionUVUnclamped = lerp(uv, physicalRefractionUV,
     refractionAmount * refractionDepthFade * refractionGrazingFade * refractionEdgeFade);
-  const float candidateInsideViewport = step(0.0, candidateRefractionUVUnclamped.x) * step(candidateRefractionUVUnclamped.x, 1.0) *
-    step(0.0, candidateRefractionUVUnclamped.y) * step(candidateRefractionUVUnclamped.y, 1.0);
+  // A ray that leaves the screen takes the bed at the screen's edge. Dropping it instead would show the bed straight
+  // behind the pixel, at another depth, along a hard line.
   const float2 candidateRefractionUV = clamp(candidateRefractionUVUnclamped, 0.001, 0.999);
   const float candidateOpaqueDepth = LinearizeZBufferDepth(WaterOpaqueDepth.SampleLevel(PointClampSampler, float3(candidateRefractionUV, eyeIndex), 0).r);
   const float foregroundReject = smoothstep(surfaceLinearDepth + 0.01, surfaceLinearDepth + max(0.1, thickness * 0.08), candidateOpaqueDepth);
-  const float refractionValid = projectionValid * rayValid * transmissionValid * candidateInsideViewport * foregroundReject;
+  const float refractionValid = projectionValid * rayValid * transmissionValid * foregroundReject;
   const float2 refractionUV = lerp(uv, candidateRefractionUV, refractionValid);
   // Scene color is pre-exposed; water shades in absolute radiance and pre-exposes its result.
   const float sceneColorToAbsolute = SceneColorToAbsolute();
@@ -1021,7 +1021,11 @@ float4 main(PS_IN input) : SV_Target0
   if (profileIndexA != profileIndexB)
     mouthFoam = EvaluateWaterMouthFoam(profileA, profileB, profileBlend);
   const float breakingFoam = max(crestFoam, spectralFoam);
-  const float unbrokenBaseFoam = max(max(shoreFoam, breakingFoam), mouthFoam);
+  float wakeFoam = 0.0;
+  [branch]
+  if (InteractionWindowParams.w > 0.5)
+    wakeFoam = saturate(-SampleWaterInteraction(WaterInteractionAtlas, input.BaseWorldXY, InteractionWindowParams).y) * pixelWaveAttenuation;
+  const float unbrokenBaseFoam = max(max(max(shoreFoam, breakingFoam), mouthFoam), wakeFoam);
   float baseFoam = 0.0;
   [branch]
   if (unbrokenBaseFoam > 1.0e-4)
@@ -1029,7 +1033,7 @@ float4 main(PS_IN input) : SV_Target0
     const float simulationTime = GET_PUSH_CONSTANT(plWaterDrawConstants, SurfaceParams).x;
     const float breakup = SampleWaterFoamBreakup(
       profileA, profileB, input.WorldPosition, materialProfileBlend, simulationTime, primaryFlowVelocity, secondaryFlowVelocity);
-    baseFoam = unbrokenBaseFoam * smoothstep(0.2, 0.8, breakup);
+    baseFoam = max(max(shoreFoam, breakingFoam), mouthFoam) * smoothstep(0.2, 0.8, breakup);
 #if WATER_GEOMETRY_SOURCE == WATER_GEOMETRY_SOURCE_PROCEDURAL
     if (matched * hasSpectrum > 0.5)
     {
@@ -1051,6 +1055,8 @@ float4 main(PS_IN input) : SV_Target0
       baseFoam = max(shoreFoam * smoothstep(0.2, 0.8, breakup), max(whitecap, trail));
     }
 #endif
+    // Closed and white behind the hull, with more and more holes as it gets older.
+    baseFoam = max(baseFoam, 2.0 * wakeFoam * smoothstep(0.7 - 0.7 * wakeFoam, 1.0 - 0.5 * wakeFoam, breakup));
   }
   const float foam = saturate(baseFoam * max(foamParams.x, 0.0));
 

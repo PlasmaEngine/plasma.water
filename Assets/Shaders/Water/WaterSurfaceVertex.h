@@ -42,7 +42,7 @@ WaterWaveField EvaluateWaterProfileWaves(plWaterGpuProfile profile, float3 baseW
   [branch]
   if (field.Matching > 0.0)
   {
-    const float4 swell = EvaluateWaterSwell(profile, baseWorldPosition.xy, vertexFlowDirection, simulationTime) * waveAttenuation;
+    const float4 swell = EvaluateWaterSwell(profile, baseWorldPosition.xy, vertexFlowDirection) * waveAttenuation;
     field.Offset = float3(0.0, 0.0, swell.z);
     field.Gradient = swell.xy;
   }
@@ -146,7 +146,7 @@ VS_OUT EvaluateWaterSurfaceVertex(float3 baseWorldPosition, float2 uv, float wav
 
     interaction.x = clamp(interaction.x, -field.RippleCeiling, field.RippleCeiling);
     const float2 interactionGradient = DecodeWaterInteractionGradient(interaction);
-    if (field.Matching > 0.5 && interaction.y > 0.0)
+    if (field.Matching > 0.5 && interaction.y > 0.0 && InteractionWindowParams.w < 1.5)
     {
       // Suppress cosmetic chop at a fresh contact, keeping the queried wave and the ripple itself.
       const float contact = saturate(interaction.y);

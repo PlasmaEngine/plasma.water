@@ -3,6 +3,7 @@
 #include <Core/WorldSerializer/WorldReader.h>
 #include <Core/WorldSerializer/WorldWriter.h>
 #include <WaterPlugin/Components/WaterInteractorComponent.h>
+#include <WaterPlugin/Rendering/WaterBowWake.h>
 #include <WaterPlugin/World/WaterWorldModule.h>
 
 namespace
@@ -222,6 +223,7 @@ void plWaterInteractorComponent::OnDeactivated()
 void plWaterInteractorComponent::UpdateInteraction(plTime deltaTime)
 {
   const plVec3 position = GetOwner()->GetGlobalPosition();
+  const plVec3 vPreviousPosition = m_bHasLastPosition ? m_vLastPosition : position;
   plVec3 velocity = plVec3::MakeZero();
   if (m_bHasLastPosition && deltaTime.IsPositive())
     velocity = (position - m_vLastPosition) / deltaTime.AsFloatInSeconds();
@@ -278,6 +280,8 @@ void plWaterInteractorComponent::UpdateInteraction(plTime deltaTime)
 
     if (bEntered)
     {
+      m_fBowWakeDistance = 0.0f;
+
       plMsgWaterEnter enterEvent;
       FillWaterEvent(enterEvent, result, fImmersion);
       m_EnterEventSender.SendEventMessage(enterEvent, this, GetOwner());
@@ -319,9 +323,16 @@ void plWaterInteractorComponent::UpdateInteraction(plTime deltaTime)
       const float fTimeSlice = deltaTime.AsFloatInSeconds() * 30.0f;
       interaction.m_fStrength = bEntered ? m_fStrength : m_fStrength * fSpeed * fTimeSlice;
       interaction.m_uiSourceStableId = GetOwner()->GetStableRandomSeed() ^ GetUniqueID();
-      interaction.m_uiSourceSequence = ++m_uiSourceSequence;
       interaction.m_uiSimulationTick = result.m_uiSimulationTick;
-      pModule->AddInteraction(interaction);
+      if (interaction.m_Type == plWaterInteractionType::BowWake)
+      {
+        EmitBowWake(*pModule, interaction, vPreviousPosition, position, deltaTime);
+      }
+      else
+      {
+        interaction.m_uiSourceSequence = ++m_uiSourceSequence;
+        pModule->AddInteraction(interaction);
+      }
     }
   }
   else
@@ -333,6 +344,44 @@ void plWaterInteractorComponent::UpdateInteraction(plTime deltaTime)
     m_fCurrentDepth = 0.0f;
     m_vCurrentFlow.SetZero();
   }
+}
+
+void plWaterInteractorComponent::EmitBowWake(plWaterWorldModule& ref_module, const plWaterInteraction& source, const plVec3& vFrom, const plVec3& vTo, plTime deltaTime)
+{
+  constexpr plUInt32 uiMaxEvents = 4;
+  constexpr float fTeleportSpeed = 100.0f;
+
+  const plVec2 vWay = (vTo - vFrom).GetAsVec2();
+  const float fWay = vWay.GetLength();
+  if (fWay <= 0.0f)
+    return;
+  if (fWay > fTeleportSpeed * deltaTime.AsFloatInSeconds())
+  {
+    m_fBowWakeDistance = 0.0f;
+    return;
+  }
+
+  // A very fast hull leaves fewer and stronger events.
+  const float fSpacing = plMath::Max(plWaterBowWake::GetSpacing(m_fRadius), (m_fBowWakeDistance + fWay) / uiMaxEvents);
+  const float fTicks = deltaTime.AsFloatInSeconds() * 60.0f;
+
+  float fNext = plMath::Max(fSpacing - m_fBowWakeDistance, 0.0f);
+  float fLast = -m_fBowWakeDistance;
+  while (fNext <= fWay)
+  {
+    const float fShare = fNext / fWay;
+    plWaterInteraction interaction = source;
+    interaction.m_vPosition = (vFrom + (vTo - vFrom) * fShare).GetAsVec2().GetAsVec3(source.m_vPosition.z);
+    interaction.m_fStrength = m_fStrength * (fNext - fLast) / m_fRadius;
+    interaction.m_vDirection = vWay.GetAsVec3(0.0f) / deltaTime.AsFloatInSeconds(); // as long as the speed, see plWaterBowWake::MakeEvent
+    interaction.m_uiSimulationTick -= plMath::Min<plUInt64>(static_cast<plUInt64>((1.0f - fShare) * fTicks + 0.5f), interaction.m_uiSimulationTick);
+    interaction.m_uiSourceSequence = ++m_uiSourceSequence;
+    ref_module.AddInteraction(interaction);
+
+    fLast = fNext;
+    fNext += fSpacing;
+  }
+  m_fBowWakeDistance = fWay - fLast;
 }
 
 PL_STATICLINK_FILE(WaterPlugin, WaterPlugin_Components_Implementation_WaterInteractorComponent);
