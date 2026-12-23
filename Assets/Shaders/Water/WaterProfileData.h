@@ -25,4 +25,6 @@ struct PL_SHADER_STRUCT plWaterGpuProfile
   FLOAT4(FoamMaterialParams);     // x: roughness, y: breakup scale, z: 1 with a foam texture, w: 1 with a normal texture
   FLOAT4(FoamColor);
   FLOAT4(CausticParams);          // x: transmitted strength, y: reflected strength, zw: unused
+  FLOAT4(SwellParams);            // x: matching component count (zero for legacy), y: shared scattering, z: underwater scattering, w: residual fade
+  FLOAT4(Swell[16]);              // relative angle, wave number, phase offset, weight
 };

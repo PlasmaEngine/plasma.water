@@ -7,9 +7,11 @@
 #include <Foundation/IO/FileSystem/FileWriter.h>
 #include <Foundation/System/EnvironmentVariableUtils.h>
 #include <Foundation/Types/TagRegistry.h>
+#include <RendererCore/Components/FogComponent.h>
 #include <RendererCore/Components/SplineComponent.h>
 #include <RendererCore/Lights/AmbientLightComponent.h>
 #include <RendererCore/Lights/DirectionalLightComponent.h>
+#include <RendererCore/Lights/PointLightComponent.h>
 #include <RendererCore/Lights/SkyAtmosphereComponent.h>
 #include <RendererCore/Lights/SkyLightComponent.h>
 #include <RendererCore/Meshes/MeshComponent.h>
@@ -17,12 +19,19 @@
 #include <RendererCore/Pipeline/RenderPipeline.h>
 #include <RendererCore/Pipeline/RenderPipelineInjection.h>
 #include <RendererCore/Pipeline/View.h>
+#include <RendererCore/RenderContext/BindGroupBuilder.h>
+#include <RendererCore/RenderContext/RenderContext.h>
 #include <RendererCore/RenderWorld/RenderWorld.h>
+#include <RendererFoundation/CommandEncoder/CommandEncoder.h>
+#include <RendererFoundation/Device/Device.h>
 #include <RendererFoundation/Profiling/Profiling.h>
+#include <RendererFoundation/Resources/ReadbackHelper.h>
 #include <Texture/Image/ImageConversion.h>
 #include <WaterPlugin/Components/WaterBodyComponent.h>
 #include <WaterPlugin/Components/WaterJunctionComponent.h>
+#include <WaterPlugin/Rendering/WaterFrameData.h>
 #include <WaterPlugin/Rendering/WaterQuality.h>
+#include <WaterPlugin/Rendering/WaterSpectrum.h>
 #include <WaterPlugin/Rendering/WaterSurfacePass.h>
 #include <WaterPlugin/Resources/WaterProfileResource.h>
 #include <WaterPlugin/World/WaterWorldModule.h>
@@ -362,7 +371,7 @@ void plWaterGalleryApplication::AddTerrain(const char* szName, const plVec2& vMi
   }
 }
 
-plGameObject* plWaterGalleryApplication::AddWaterBody(const char* szName, plWaterBodyType::Enum type, const plWaterProfileResourceHandle& hProfile, plArrayPtr<const plVec3> splinePoints, bool bClosed, float fHeight)
+plGameObject* plWaterGalleryApplication::AddWaterBody(const char* szName, plWaterBodyType::Enum type, const plWaterProfileResourceHandle& hProfile, plArrayPtr<const plVec3> splinePoints, bool bClosed, float fHeight, float fOceanPatchSize)
 {
   // The spline points are local to the object. A lake takes its water level from the object, so it is the object that is raised.
   plGameObjectDesc desc;
@@ -396,8 +405,8 @@ plGameObject* plWaterGalleryApplication::AddWaterBody(const char* szName, plWate
   if (type == plWaterBodyType::Ocean)
   {
     pWater->SetDefaultDepth(40.0f);
-    pWater->SetOceanExtent(2048.0f);
-    pWater->SetOceanPatchSize(32.0f);
+    pWater->SetOceanExtent(fOceanPatchSize * 64.0f);
+    pWater->SetOceanPatchSize(fOceanPatchSize);
     pWater->SetOceanRingCount(6);
     pWater->SetPatchResolution(64);
   }
@@ -429,7 +438,7 @@ void plWaterGalleryApplication::AddJunction(plGameObject* pRiver, plGameObject* 
   pJunction->SetAnchorA(bRiverEnd ? plWaterAttachmentAnchor::RiverEnd : plWaterAttachmentAnchor::RiverStart);
 }
 
-void plWaterGalleryApplication::AddSunAndSky(const plVec3& vToSun, float fLux)
+void plWaterGalleryApplication::AddSunAndSky(const plVec3& vToSun, float fLux, bool bOvercast)
 {
   plGameObjectDesc sunDesc;
   sunDesc.m_sName.Assign("Sun");
@@ -447,11 +456,25 @@ void plWaterGalleryApplication::AddSunAndSky(const plVec3& vToSun, float fLux)
   m_pWorld->CreateObject(skyDesc, pSkyObject);
   plSkyAtmosphereComponent* pAtmosphere = nullptr;
   plSkyAtmosphereComponent::CreateComponent(pSkyObject, pAtmosphere);
+  if (bOvercast)
+  {
+    pSun->SetLightColor(plColorGammaUB(228, 237, 245));
+    plFogComponent* pMist = nullptr;
+    plFogComponent::CreateComponent(pSkyObject, pMist);
+    pMist->SetPhysical(false);
+    pMist->SetHeightFalloff(0.0f);
+    pMist->SetExtinction(0.0025f);
+    pMist->SetAlbedo(plColor(0.48f, 0.56f, 0.67f));
+    pAtmosphere->SetMieScattering(plVec3(0.065f, 0.068f, 0.072f));
+    pAtmosphere->SetMieAbsorption(plVec3(0.012f, 0.012f, 0.012f));
+    pAtmosphere->SetMieScaleHeight(3.0f);
+    pAtmosphere->SetMieAnisotropy(0.55f);
+  }
   plSkyLightComponent* pSkyLight = nullptr;
   plSkyLightComponent::CreateComponent(pSkyObject, pSkyLight);
 }
 
-plResult plWaterGalleryApplication::SetupScene(Scene scene, plUInt32 uiVariant)
+plResult plWaterGalleryApplication::SetupScene(Scene scene, plUInt32 uiVariant, bool bCapture)
 {
   plWaterRenderingTestGameState* pGameState = plDynamicCast<plWaterRenderingTestGameState*>(GetActiveGameState());
   if (pGameState == nullptr)
@@ -459,6 +482,8 @@ plResult plWaterGalleryApplication::SetupScene(Scene scene, plUInt32 uiVariant)
 
   auto makeProfile = [this](plWaterProfileResourceDescriptor&& profile)
   {
+    profile.m_bMatchGameplayWaves = !plEnvironmentVariableUtils::IsVariableSet("PL_WATER_LEGACY_WAVES");
+    profile.m_bSharedScattering = profile.m_bSharedExtinction;
     profile.Sanitize();
     plStringBuilder sName;
     sName.SetFormat("GameEngineTest/WaterGallery/Profile{}", m_uiProfileCounter++);
@@ -469,6 +494,8 @@ plResult plWaterGalleryApplication::SetupScene(Scene scene, plUInt32 uiVariant)
   m_pWorld->Clear();
   m_pWorld->GetRandomNumberGenerator().Initialize(0x57415445u);
   m_pWorld->GetClock().Reset(false);
+  m_pWorld->GetClock().SetFixedTimeStep(bCapture ? plTime::MakeFromSeconds(1.0 / 60.0) : plTime::MakeZero());
+  m_hMarker.Invalidate();
   // Waves are a function of the water's own clock. Starting it again makes a scene look the same whatever ran before it.
   m_pWorld->GetOrCreateModule<plWaterWorldModule>()->ResetSimulationClock();
 
@@ -478,9 +505,14 @@ plResult plWaterGalleryApplication::SetupScene(Scene scene, plUInt32 uiVariant)
 
   switch (scene)
   {
+    case Scene::RollingStorm:
     case Scene::OpenOcean:
     {
-      AddSunAndSky(plVec3(0.55f, 0.35f, 0.42f), 10.0f);
+      const bool bRolling = scene == Scene::RollingStorm;
+      if (bRolling)
+        AddSunAndSky(plVec3(-0.7f, -0.6f, 0.72f), 6.0f, true);
+      else
+        AddSunAndSky(plVec3(0.55f, 0.35f, 0.42f), 10.0f);
       // Calm is the Ocean preset as shipped. Breeze and Storm raise its waves; nothing else changes.
       const float fAmplitude[] = {0.14f, 0.45f, 1.4f};
       // Wind Speed is the pace of the deterministic swells, not metres per second: the storm's waves are taller and
@@ -492,8 +524,33 @@ plResult plWaterGalleryApplication::SetupScene(Scene scene, plUInt32 uiVariant)
       // A storm's waves are steeper as well as taller: crests are pushed together until they break.
       const float fSteepness[] = {0.24f, 0.4f, 0.62f};
       oceanProfile.m_fWaveSteepness = fSteepness[v];
-      AddWaterBody("Ocean", plWaterBodyType::Ocean, makeProfile(std::move(oceanProfile)), {}, false);
-      AddBox("Seabed", plVec3(0.0f, 0.0f, -41.0f), plVec3(4000.0f, 4000.0f, 2.0f), sand);
+      if (bRolling)
+      {
+        oceanProfile.m_fWaveAmplitude = 5.0f;
+        oceanProfile.m_fBaseWavelength = 80.0f;
+        oceanProfile.m_ShallowColor = plColor(0.065f, 0.17f, 0.22f, 0.7f);
+        oceanProfile.m_DeepColor = plColor(0.013f, 0.026f, 0.042f, 0.96f);
+        oceanProfile.m_vScattering = plVec3(0.009f, 0.022f, 0.038f);
+        oceanProfile.m_fRoughness = 0.15f;
+        oceanProfile.m_fMicroNormalScale = 4.0f;
+        oceanProfile.m_fMicroNormalStrength = 0.58f;
+        oceanProfile.m_fFoamStrength = 1.0f;
+        oceanProfile.m_fFoamCrestThreshold = 0.74f;
+        oceanProfile.m_fFoamBreakupScale = 0.42f;
+        oceanProfile.m_fWaveSteepness = 0.55f;
+        oceanProfile.m_fSunGlitterStrength = 0.07f;
+      }
+      // At deck height the default 2 km mesh stops short of the atmospheric horizon.
+      AddWaterBody("Ocean", plWaterBodyType::Ocean, makeProfile(std::move(oceanProfile)), {}, false, 0.0f, bRolling ? 96.0f : 32.0f);
+      if (bCapture && plEnvironmentVariableUtils::IsVariableSet("PL_WATER_MARKER"))
+      {
+        auto* pMarker = AddBox("Gameplay waterline", plVec3(6.0f, 0.6f, 0.0f), plVec3(0.55f, 0.55f, 0.4f), plColor(1.0f, 0.12f, 0.01f));
+        pMarker->MakeDynamic();
+        m_hMarker = pMarker->GetHandle();
+      }
+      AddBox("Seabed", plVec3(0.0f, 0.0f, -41.0f), plVec3(4000.0f, 4000.0f, 2.0f), bRolling ? plColor(0.03f, 0.04f, 0.05f) : sand);
+      if (bRolling)
+        break;
       AddBox("RockA", plVec3(34.0f, 6.0f, 0.5f), plVec3(7.0f, 5.0f, 9.0f), rock, plQuat::MakeFromAxisAndAngle(s_vUp, plAngle::MakeFromDegree(25.0f)));
       AddBox("RockB", plVec3(60.0f, -22.0f, 0.0f), plVec3(5.0f, 8.0f, 5.0f), rock, plQuat::MakeFromAxisAndAngle(s_vUp, plAngle::MakeFromDegree(-12.0f)));
       break;
@@ -503,13 +560,17 @@ plResult plWaterGalleryApplication::SetupScene(Scene scene, plUInt32 uiVariant)
     {
       AddSunAndSky(plVec3(0.35f, 0.45f, 0.82f), 10.0f);
       auto beachProfile = MakeOceanProfile();
-      beachProfile.m_bSharedExtinction = plEnvironmentVariableUtils::IsVariableSet("PL_WATER_SHARED_EXTINCTION");
+      if (plEnvironmentVariableUtils::IsVariableSet("PL_WATER_SHARED_EXTINCTION"))
+        PL_TEST_BOOL(beachProfile.FitSharedExtinction());
       AddWaterBody("Ocean", plWaterBodyType::Ocean, makeProfile(std::move(beachProfile)), {}, false);
       // The waterline is x = 0 and the bed falls towards +x: 6% for y < 0 (the gentle beach), 25% for y > 0 (the steep one).
       AddTerrain("Beach", plVec2(-40.0f, -80.0f), plVec2(160.0f, 80.0f), 1.0f, [](const plVec2& p)
         {
           const float fSlope = plMath::Lerp(0.06f, 0.25f, plMath::SmoothStep(p.y, -4.0f, 4.0f));
           return plMath::Max(-p.x * fSlope, -30.0f); });
+      // A neutral wedge above the steep bed, spanning the 0.5, 2 and 8 metre reference depths.
+      AddBox("Neutral wedge", plVec3(25.0f, 16.0f, -5.1f), plVec3(48.0f, 8.0f, 0.2f), plColor(0.5f, 0.5f, 0.5f),
+        plQuat::MakeFromAxisAndAngle(plVec3::MakeAxisY(), plAngle::MakeFromRadian(0.19739556f)));
       // Posts every 5 m across each waterline, to read distances in the picture. The red one stands on the waterline.
       for (plInt32 i = 0; i < 6; ++i)
       {
@@ -527,6 +588,14 @@ plResult plWaterGalleryApplication::SetupScene(Scene scene, plUInt32 uiVariant)
       AddWaterBody("Ocean", plWaterBodyType::Ocean, makeProfile(MakeOceanProfile()), {}, false);
       AddBox("Seabed", plVec3(0.0f, 0.0f, -6.0f), plVec3(600.0f, 600.0f, 2.0f), sand);
       AddBox("Cliff", plVec3(30.0f, -30.0f, 9.0f), plVec3(8.0f, 60.0f, 30.0f), rock);
+      plGameObjectDesc lamp;
+      lamp.m_LocalPosition = plVec3(6.0f, -20.0f, 2.0f);
+      plGameObject* pLamp = nullptr;
+      m_pWorld->CreateObject(lamp, pLamp);
+      plPointLightComponent* pFill = nullptr;
+      plPointLightComponent::CreateComponent(pLamp, pFill);
+      pFill->SetIntensity(100.0f);
+      pFill->SetRange(12.0f);
       // A floating crate half in shadow, to show where the shadow edge is on an opaque surface.
       AddBox("CrateInShadow", plVec3(12.0f, -20.0f, 0.4f), plVec3(2.0f, 2.0f, 2.0f), plColor(0.7f, 0.5f, 0.2f));
       AddBox("CrateInSun", plVec3(12.0f, 14.0f, 0.4f), plVec3(2.0f, 2.0f, 2.0f), plColor(0.7f, 0.5f, 0.2f));
@@ -590,22 +659,32 @@ plResult plWaterGalleryApplication::SetupScene(Scene scene, plUInt32 uiVariant)
   }
 
   pGameState->SetViewRenderMode(plViewRenderMode::None);
-  pGameState->GetMainCamera()->SetCameraMode(plCameraMode::PerspectiveFixedFovY, 55.0f, 0.1f, 4000.0f);
+  pGameState->GetMainCamera()->SetCameraMode(plCameraMode::PerspectiveFixedFovY, 55.0f, 0.1f, scene == Scene::RollingStorm ? 12000.0f : 4000.0f);
   SetShot(GetShots(scene)[0]);
   return PL_SUCCESS;
 }
 
 plArrayPtr<const plWaterGalleryApplication::Shot> plWaterGalleryApplication::GetShots(Scene scene) const
 {
+  static const Shot s_RollingStorm[] = {
+    {"Low", plVec3(0.0f, 0.0f, 3.8f), plVec3(-38.0f, -15.0f, 0.0f)},
+    {"Across", plVec3(-12.0f, 16.0f, 12.0f), plVec3(12.0f, -25.0f, 0.0f)},
+    {"Horizon", plVec3(0.0f, 0.0f, 2.0f), plVec3(-38.0f, -15.0f, 2.0f), 0, false, 50.0f / 60.0f},
+  };
   static const Shot s_Ocean[] = {
     {"Low", plVec3(0.0f, 0.0f, 1.7f), plVec3(40.0f, 4.0f, 0.5f)},
     {"Deck", plVec3(-6.0f, -4.0f, 12.0f), plVec3(40.0f, 4.0f, 0.0f)},
+    {"BaseHeight", plVec3(-6.0f, -4.0f, 12.0f), plVec3(40.0f, 4.0f, 0.0f), 22, false, 2.0f},
+    {"Residual", plVec3(-6.0f, -4.0f, 12.0f), plVec3(40.0f, 4.0f, 0.0f), 23, false, 2.0f},
+    {"FoamSources", plVec3(-6.0f, -4.0f, 12.0f), plVec3(40.0f, 4.0f, 0.0f), 24, false, 2.0f},
+    {"SpectrumSlot", plVec3(-6.0f, -4.0f, 12.0f), plVec3(40.0f, 4.0f, 0.0f), 25, false, 2.0f},
     {"High", plVec3(-40.0f, -30.0f, 120.0f), plVec3(40.0f, 4.0f, 0.0f)},
     // Where the innermost ring (cells of 0.5 m) meets the next (2 m), 64 m from the camera's patch: as drawn, and as wireframe.
     {"RingSeam", plVec3(40.0f, 0.0f, 9.0f), plVec3(66.0f, 6.0f, 0.0f)},
     {"RingSeam_Wireframe", plVec3(40.0f, 0.0f, 9.0f), plVec3(66.0f, 6.0f, 0.0f), 0, true},
   };
   static const Shot s_Beach[] = {
+    {"WedgeTransmission", plVec3(22.0f, 16.0f, 40.0f), plVec3(22.1f, 16.0f, 0.0f), 26, false, 2.0f},
     // The same waterline at three camera pitches (gentle beach), then the steep beach.
     {"GentleGrazing", plVec3(-6.0f, -28.0f, 1.2f), plVec3(20.0f, -30.0f, 0.0f)},
     {"GentleStanding", plVec3(-4.0f, -28.0f, 3.0f), plVec3(10.0f, -30.0f, 0.0f)},
@@ -649,6 +728,8 @@ plArrayPtr<const plWaterGalleryApplication::Shot> plWaterGalleryApplication::Get
   {
     case Scene::OpenOcean:
       return s_Ocean;
+    case Scene::RollingStorm:
+      return s_RollingStorm;
     case Scene::Beach:
       return s_Beach;
     case Scene::ShadedCove:
@@ -682,6 +763,170 @@ void plWaterGalleryApplication::SetShot(const Shot& shot)
   {
     pGameState->GetMainCamera()->LookAt(shot.m_vPosition, shot.m_vTarget, s_vUp);
   }
+}
+
+void plWaterGalleryApplication::UpdateMarker()
+{
+  if (m_hMarker.IsInvalidated())
+    return;
+  PL_LOCK(m_pWorld->GetWriteMarker());
+  plGameObject* pMarker = nullptr;
+  if (!m_pWorld->TryGetObject(m_hMarker, pMarker))
+    return;
+  auto* pModule = m_pWorld->GetOrCreateModule<plWaterWorldModule>();
+  plWaterSurfaceQuery query;
+  query.m_vPosition = plVec3(6.0f, 0.6f, 0.0f);
+  plWaterSurfaceResult sample;
+  // The next world update advances one fixed tick before extraction.
+  if (pModule->TrySampleSurfaceAtTick(query, pModule->GetSimulationTick() + 1, sample))
+    pMarker->SetGlobalPosition(sample.m_vSurfacePosition);
+}
+
+void plWaterGalleryApplication::CheckSwellAgainstQueries()
+{
+  PL_LOCK(m_pWorld->GetReadMarker());
+  const auto* pModule = m_pWorld->GetModuleReadOnly<plWaterWorldModule>();
+  if (!PL_TEST_BOOL(pModule != nullptr))
+    return;
+
+  plWaterGpuProfile table[WATER_MAX_PROFILES];
+  const plUInt32 count = pModule->FillGpuProfileTable(table);
+  plWaterSurfaceQuery query;
+  plWaterSurfaceResult sample;
+  if (!PL_TEST_BOOL(count > 0 && pModule->TrySampleSurfaceAtTick(query, 0, sample) && sample.m_BodyId.m_uiIndex < count))
+    return;
+  const auto& profile = table[sample.m_BodyId.m_uiIndex];
+  if (profile.SwellParams.x < 0.5f)
+    return; // Legacy comparison run.
+
+  // Use an initialized graphics device for the simulation's resource lifetime, but no extra FFT allocations.
+  {
+    plWaterGpuSimulation slots;
+    auto spectrum = MakeOceanProfile();
+    spectrum.m_bMatchGameplayWaves = true;
+    PL_TEST_INT(slots.RegisterSpectrumProfile(spectrum), 0);
+    spectrum.m_fRoughness += 0.1f;
+    PL_TEST_INT(slots.RegisterSpectrumProfile(spectrum), 0);
+    spectrum.m_fSmallestGpuWavelength = 2.0f;
+    PL_TEST_INT(slots.RegisterSpectrumProfile(spectrum), 1);
+    spectrum.m_uiCpuWaveCount = 6;
+    PL_TEST_INT(slots.RegisterSpectrumProfile(spectrum), 2);
+    ++spectrum.m_uiWaveSeed;
+    PL_TEST_INT(slots.RegisterSpectrumProfile(spectrum), 3);
+    ++spectrum.m_uiWaveSeed;
+    {
+      PL_LOG_BLOCK_MUTE();
+      PL_TEST_BOOL(slots.RegisterSpectrumProfile(spectrum) == plInvalidIndex);
+    }
+    slots.UnregisterSpectrumProfile(1);
+    PL_TEST_INT(slots.RegisterSpectrumProfile(spectrum), 1);
+  }
+
+  constexpr plUInt32 ticks = 120;
+  constexpr plUInt32 points = 1024;
+  plGALDevice* pDevice = plGALDevice::GetDefaultDevice();
+  plGALBufferCreationDescription desc;
+  desc.m_BufferFlags = plGALBufferUsageFlags::StructuredBuffer | plGALBufferUsageFlags::ShaderResource;
+  desc.m_uiStructSize = desc.m_uiTotalSize = sizeof(profile);
+  auto hProfile = pDevice->CreateBuffer(desc, plMakeArrayPtr(&profile, 1).ToByteArray());
+  desc.m_BufferFlags |= plGALBufferUsageFlags::UnorderedAccess;
+  desc.m_ResourceAccess.m_bImmutable = false;
+  desc.m_uiStructSize = sizeof(plVec4);
+  desc.m_uiTotalSize = ticks * points * sizeof(plVec4);
+  auto hSamples = pDevice->CreateBuffer(desc);
+  auto hCheck = plResourceManager::LoadResource<plShaderResource>("Shaders/Water/WaterSwellCheck.plShader");
+  pDevice->BeginFrame();
+  auto* pEncoder = pDevice->BeginCommands("Water query parity");
+  auto* pContext = plRenderContext::GetDefaultInstance();
+  const bool async = pContext->GetAllowAsyncShaderLoading();
+  pContext->SetAllowAsyncShaderLoading(false);
+  pContext->BeginCompute("Sample seeded swell");
+  pContext->BindShader(hCheck);
+  auto& bindings = pContext->GetBindGroup(PL_GAL_BIND_GROUP_RENDER_PASS);
+  bindings.BindBuffer("WaterProfiles", hProfile);
+  bindings.BindBuffer("WaterSwellSamples", hSamples);
+  const bool dispatched = pContext->Dispatch(points / 64, ticks, 1).Succeeded();
+  pContext->EndCompute();
+  pContext->SetAllowAsyncShaderLoading(async);
+  if (PL_TEST_BOOL(dispatched))
+  {
+    plGALReadbackBufferHelper readback;
+    pEncoder->BufferBarrier(hSamples, plGALResourceState::UnorderedAccessWrite, plGALResourceState::CopySource);
+    readback.ReadbackBuffer(*pEncoder, hSamples);
+    if (PL_TEST_BOOL(readback.GetReadbackResult(plTime::MakeFromSeconds(10)) == plGALAsyncResult::Ready))
+    {
+      plArrayPtr<const plUInt8> bytes;
+      plReadbackBufferLock lock = readback.LockBuffer(bytes);
+      if (PL_TEST_BOOL(lock && bytes.GetCount() >= desc.m_uiTotalSize))
+      {
+        const auto* gpu = reinterpret_cast<const plVec4*>(bytes.GetPtr());
+        plFileWriter samples;
+        if (plEnvironmentVariableUtils::IsVariableSet("PL_WATER_CAPTURE"))
+        {
+          plStringBuilder path;
+          path.SetFormat(":imgout/Gallery/Swell_{}.csv", m_uiProfileCounter);
+          PL_TEST_BOOL(samples.Open(path).Succeeded());
+        }
+        plStringBuilder csv("tick,x,y,cpuHeight,gpuHeight,cpuVelocity,gpuVelocity\n");
+        double power[2] = {};
+        plVec2 maxError = plVec2::MakeZero();
+        for (plUInt32 i = 0; i < ticks * points; ++i)
+        {
+          const plUInt32 j = i % points;
+          query.m_vPosition = plVec3((j % 32 - 16.0f) * 1.5f, (j / 32 - 16.0f) * 1.5f, 0.0f);
+          if (!PL_TEST_BOOL(gpu[i].IsValid() && pModule->TrySampleSurfaceAtTick(query, i / points, sample)))
+            break;
+          if (i < 3 * 128 * 128)
+          {
+            power[0] += gpu[i].z;
+            power[1] += gpu[i].w;
+          }
+          maxError.x = plMath::Max(maxError.x, plMath::Abs(gpu[i].x - sample.m_vSurfacePosition.z));
+          maxError.y = plMath::Max(maxError.y, plMath::Abs(gpu[i].y - sample.m_vFlowVelocity.z));
+          if (samples.IsOpen())
+          {
+            csv.AppendFormat("{},{},{},{},{},{},{}\n", i / points, query.m_vPosition.x, query.m_vPosition.y,
+              sample.m_vSurfacePosition.z, gpu[i].x, sample.m_vFlowVelocity.z, gpu[i].y);
+            if ((i + 1) % points == 0)
+            {
+              PL_TEST_BOOL(samples.WriteBytes(csv.GetData(), csv.GetElementCount()).Succeeded());
+              csv.Clear();
+            }
+          }
+        }
+        constexpr plUInt32 probes = 3 * 128 * 128;
+        const float distances[] = {0.5f, 2.0f, 8.0f};
+        const float extinction[] = {profile.AbsorptionAndRoughness.x, profile.AbsorptionAndRoughness.y, profile.AbsorptionAndRoughness.z};
+        for (plUInt32 i = 0; i < 3; ++i)
+        {
+          for (plUInt32 channel = 0; channel < 3; ++channel)
+          {
+            const float expected = plMath::Exp(-extinction[channel] * distances[i]);
+            PL_TEST_FLOAT(gpu[probes + 3 * i + channel].z, expected, 0.00001f);
+          }
+          PL_TEST_FLOAT(gpu[probes + 3 * i].w, plMath::Exp(-5.0f / 4.5f), 0.0001f);
+        }
+        PL_TEST_FLOAT(gpu[probes + 9].z, 1.0f, 0.00001f);
+        PL_TEST_FLOAT(gpu[probes + 9].w, -1.0f, 0.00001f);
+        auto ocean = MakeOceanProfile(profile.WaveParams.x, profile.WaveParams.z, profile.WaveParams.y);
+        ocean.m_bMatchGameplayWaves = true;
+        const double target = ocean.m_fWaveAmplitude * plWaterSpectrum::GetSpectrumDeviationShare(ocean);
+        for (plUInt32 cutoff = 0; cutoff < 2; ++cutoff)
+        {
+          ocean.m_fSmallestGpuWavelength = cutoff == 0 ? 0.5f : 2.0f;
+          const double measured = plMath::Sqrt(power[cutoff]) * plWaterSpectrum::ComputeAmplitudeScale(ocean, 128, 3);
+          plLog::Info("Water High JONSWAP RMS over 8 seeds at {} m cutoff = {} m, target {} m", ocean.m_fSmallestGpuWavelength, measured, target);
+          PL_TEST_DOUBLE(measured, target, target * 0.05);
+        }
+        plLog::Info("Water swell maximum error over {} samples: {} m, {} m/s", ticks * points, maxError.x, maxError.y);
+        PL_TEST_BOOL(maxError.x <= 0.001f && maxError.y <= 0.01f);
+      }
+    }
+  }
+  pDevice->EndCommands(pEncoder);
+  pDevice->EndFrame();
+  pDevice->DestroyBuffer(hSamples);
+  pDevice->DestroyBuffer(hProfile);
 }
 
 bool plWaterGalleryApplication::CheckSceneIsValid()
@@ -747,6 +992,7 @@ void plGameEngineTestWaterGallery::SetupSubTests()
   AddSubTest("Open Ocean Calm", SubTests::OpenOceanCalm);
   AddSubTest("Open Ocean Breeze", SubTests::OpenOceanBreeze);
   AddSubTest("Open Ocean Storm", SubTests::OpenOceanStorm);
+  AddSubTest("Rolling Storm", SubTests::RollingStorm);
   AddSubTest("Beach", SubTests::Beach);
   AddSubTest("Shaded Cove", SubTests::ShadedCove);
   AddSubTest("River Network", SubTests::RiverNetwork);
@@ -757,6 +1003,8 @@ void plGameEngineTestWaterGallery::SetupSubTests()
 plResult plGameEngineTestWaterGallery::InitializeSubTest(plInt32 iIdentifier)
 {
   PL_SUCCEED_OR_RETURN(SUPER::InitializeSubTest(iIdentifier));
+  if (auto* pDrift = static_cast<plCVarBool*>(plCVar::FindCVarByName("Water.FoamDrift")))
+    *pDrift = plEnvironmentVariableUtils::IsVariableSet("PL_WATER_DRIFT");
 
   m_iFrame = -1;
   m_uiShot = 0;
@@ -783,6 +1031,10 @@ plResult plGameEngineTestWaterGallery::InitializeSubTest(plInt32 iIdentifier)
       m_Scene = Scene::OpenOcean;
       uiVariant = 2;
       break;
+    case SubTests::RollingStorm:
+      m_Scene = Scene::RollingStorm;
+      uiVariant = 2;
+      break;
     case SubTests::Beach:
       m_Scene = Scene::Beach;
       break;
@@ -802,7 +1054,7 @@ plResult plGameEngineTestWaterGallery::InitializeSubTest(plInt32 iIdentifier)
     default:
       return PL_FAILURE;
   }
-  return m_pOwnApplication->SetupScene(m_Scene, uiVariant);
+  return m_pOwnApplication->SetupScene(m_Scene, uiVariant, iIdentifier != SubTests::MainPipelineDrawsWater && iIdentifier != SubTests::TierTiming);
 }
 
 plTestAppRun plGameEngineTestWaterGallery::RunSubTest(plInt32 iIdentifier, plUInt32 uiInvocationCount)
@@ -819,6 +1071,8 @@ plTestAppRun plGameEngineTestWaterGallery::RunSubTest(plInt32 iIdentifier, plUIn
       return RunShots("OceanBreeze");
     case SubTests::OpenOceanStorm:
       return RunShots("OceanStorm");
+    case SubTests::RollingStorm:
+      return RunShots("RollingStorm");
     case SubTests::Beach:
       if (plEnvironmentVariableUtils::IsVariableSet("PL_WATER_REPLAY"))
       {
@@ -856,24 +1110,64 @@ plTestAppRun plGameEngineTestWaterGallery::RunSubTest(plInt32 iIdentifier, plUIn
 
 plTestAppRun plGameEngineTestWaterGallery::RunShots(plStringView sPrefix)
 {
+  m_pOwnApplication->UpdateMarker();
   m_pOwnApplication->Run();
   if (m_pOwnApplication->WasQuitRequested())
     return plTestAppRun::Quit;
 
   // The first shot waits for shaders, the sky probe and auto exposure. Later shots only for exposure and TAA.
   const plInt32 iSettleFrames = m_uiShot == 0 ? 90 : 40;
-  if (++m_iShotFrame < iSettleFrames)
+  ++m_iShotFrame;
+  const bool bRolling = m_Scene == plWaterGalleryApplication::Scene::RollingStorm;
+  const auto shots = m_pOwnApplication->GetShots(m_Scene);
+  if (((bRolling && m_uiShot < 2) || (m_Scene == plWaterGalleryApplication::Scene::OpenOcean && m_uiShot == 0)) && plEnvironmentVariableUtils::IsVariableSet("PL_WATER_CLIP"))
+  {
+    if (m_iShotFrame >= iSettleFrames)
+    {
+      plStringBuilder name;
+      if (bRolling)
+        name.SetFormat("{}_{}_Frame_{}", sPrefix, shots[m_uiShot].m_szName, m_iShotFrame - iSettleFrames);
+      else
+        name.SetFormat("{}_Frame_{}", sPrefix, m_iShotFrame - iSettleFrames);
+      PL_TEST_BOOL(m_pOwnApplication->SaveShot(name).Succeeded());
+    }
+    if (m_iShotFrame < iSettleFrames + 599)
+      return plTestAppRun::Continue;
+  }
+  if (m_iShotFrame < iSettleFrames)
     return plTestAppRun::Continue;
 
   if (m_uiShot == 0)
   {
     // A scene that silently lost a body or a junction would still produce pictures.
     PL_TEST_BOOL(m_pOwnApplication->CheckSceneIsValid());
+    if (m_Scene == plWaterGalleryApplication::Scene::OpenOcean || bRolling)
+      m_pOwnApplication->CheckSwellAgainstQueries();
   }
 
-  const auto shots = m_pOwnApplication->GetShots(m_Scene);
   plStringBuilder sName(sPrefix, "_", shots[m_uiShot].m_szName);
   PL_TEST_BOOL(m_pOwnApplication->SaveShot(sName).Succeeded());
+
+  if (bRolling && m_uiShot == 2 && !plEnvironmentVariableUtils::IsVariableSet("PL_WATER_LEGACY_WAVES"))
+  {
+    // This camera is level. At the fixed time a crest must obscure some of the bright
+    // sky above the centre row. A shoreline fade on upward rays erases the silhouette.
+    plImage image;
+    if (PL_TEST_BOOL(plImageConversion::Convert(m_pOwnApplication->GetLastScreenshot(), image, plImageFormat::R8G8B8A8_UNORM).Succeeded()))
+    {
+      const plUInt32 y = image.GetHeight() / 2;
+      const auto* sky = image.GetPixelPointer<plUInt8>(0, 0, 0, 0, y / 2);
+      const auto* horizon = image.GetPixelPointer<plUInt8>(0, 0, 0, 0, y - y / 20);
+      plUInt32 covered = 0;
+      for (plUInt32 x = 0; x < image.GetWidth(); ++x)
+      {
+        if (horizon[4 * x + 1] + 32 < sky[4 * x + 1])
+          ++covered;
+      }
+      plLog::Info("Rolling storm crest covers {} of {} columns above the horizon", covered, image.GetWidth());
+      PL_TEST_BOOL(covered > image.GetWidth() / 20);
+    }
+  }
 
   if (++m_uiShot >= shots.GetCount())
   {
@@ -920,8 +1214,9 @@ plTestAppRun plGameEngineTestWaterGallery::RunTierTiming()
     {"RiverNetworkOverview", plVec3(-10.0f, -75.0f, 60.0f), plVec3(-4.0f, 4.0f, 0.0f)},
     {"SeaAtEyeLevel", plVec3(70.0f, -20.0f, 1.7f), plVec3(140.0f, 10.0f, 0.5f)},
   };
-  constexpr plInt32 iWarmUpFrames = 60;
-  constexpr plInt32 iMeasuredFrames = 180;
+  const bool bLong = plEnvironmentVariableUtils::IsVariableSet("PL_WATER_LONG_TIMING");
+  const plInt32 iWarmUpFrames = bLong ? 120 : 60;
+  const plInt32 iMeasuredFrames = bLong ? 600 : 180;
 
   const plUInt32 uiStep = static_cast<plUInt32>(m_iPhase); // row * views + view
   const plUInt32 uiTier = uiStep / PL_ARRAY_SIZE(s_Views);
@@ -971,7 +1266,8 @@ plTestAppRun plGameEngineTestWaterGallery::RunTierTiming()
   const float fMedian = m_TimingSamples[m_TimingSamples.GetCount() / 2];
   const float fGpuMedian = m_GpuTimingSamples[m_GpuTimingSamples.GetCount() / 2];
   const float fGpuP90 = m_GpuTimingSamples[(m_GpuTimingSamples.GetCount() * 9) / 10];
-  m_Timing.AppendFormat("{},{},{},{},{}\n", s_Rows[uiTier].m_szName, s_Views[uiView].m_szName, plArgF(fGpuMedian, 2), plArgF(fGpuP90, 2), plArgF(fMedian, 2));
+  const float fGpuP95 = m_GpuTimingSamples[(m_GpuTimingSamples.GetCount() * 95) / 100];
+  m_Timing.AppendFormat("{},{},{},{},{},{}\n", s_Rows[uiTier].m_szName, s_Views[uiView].m_szName, plArgF(fGpuMedian, 2), plArgF(fGpuP90, 2), plArgF(fGpuP95, 2), plArgF(fMedian, 2));
   PL_TEST_BOOL(fMedian > 0.0f);
 
   m_TimingSamples.Clear();
@@ -986,7 +1282,7 @@ plTestAppRun plGameEngineTestWaterGallery::RunTierTiming()
   plFileWriter file;
   if (PL_TEST_BOOL(file.Open(":imgout/Gallery/TierTiming.csv").Succeeded()))
   {
-    plStringBuilder sText("Tier,View,GpuFrameMedianMs,GpuFrameP90Ms,WallClockFrameMedianMs\n");
+    plStringBuilder sText("Tier,View,GpuFrameMedianMs,GpuFrameP90Ms,GpuFrameP95Ms,WallClockFrameMedianMs\n");
     sText.Append(m_Timing.GetView());
     file.WriteBytes(sText.GetData(), sText.GetElementCount()).IgnoreResult();
   }

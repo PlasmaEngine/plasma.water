@@ -29,7 +29,7 @@ public:
   bool Initialize(const plWaterQualitySettings& quality);
   void Deinitialize();
 
-  /// Returns a stable [0,3] slot, or plInvalidIndex. A fifth profile is downgraded to analytic Gerstner waves.
+  /// Equal spectra share a slot. A fifth distinct spectrum keeps the profile's deterministic base only.
   plUInt32 RegisterSpectrumProfile(const plWaterProfileResourceDescriptor& profile, plUInt32 uiPreferredSlot = plInvalidIndex);
   void ClearSpectrumProfiles();
   void UnregisterSpectrumProfile(plUInt32 uiSlot);
@@ -65,8 +65,12 @@ private:
   plGALTextureHandle m_hSpectrumSlope;
   /// What is left of the foam that breaking waves made in earlier frames, per cascade.
   plGALTextureHandle m_hSpectrumFoam;
+  float m_fFoamBank = 0.0f; ///< Zero for in-place decay. +/-1 select disjoint halves of the High drift texture.
   plTime m_LastFoamTime;
   bool m_bFoamHistoryValid = false;
+  plUuid m_SimulationEpoch;
+  plUInt64 m_uiHistoryKeys[MaxSpectrumProfiles] = {};
+  plUInt64 m_uiPendingKeys[MaxSpectrumProfiles] = {};
   /// The wave field in the frequency domain, and the scratch pair for the first half of its transform.
   plGALTextureHandle m_hSpectrumFrequency[2];
   plGALTextureHandle m_hSpectrumScratch[2];

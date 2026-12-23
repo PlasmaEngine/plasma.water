@@ -11,6 +11,31 @@ plWaterGpuProfile LoadWaterProfile(uint index)
   return WaterProfiles[min(index, count - 1u)];
 }
 
+// The same table, phase sign and weight normalization as plWaterWorldModule::EvaluateWaves.
+// xy are the query normal's gradient, z is height and w is vertical velocity.
+float4 EvaluateWaterSwell(plWaterGpuProfile profile, float2 xy, float2 flow, float time)
+{
+  float2 axis = profile.WindAndFlow.xy;
+  if (profile.SpectrumParams.w > 0.5 && abs(profile.WindAndFlow.z) > 1.0e-6 && dot(flow, flow) > 1.0e-6)
+    axis = flow * sign(profile.WindAndFlow.z);
+  const float heading = atan2(axis.y, axis.x);
+  float4 result = 0.0;
+  float weight = 0.0;
+  [loop]
+  for (uint i = 0u; i < min((uint)profile.SwellParams.x, 16u); ++i)
+  {
+    const float4 wave = profile.Swell[i];
+    float2 direction;
+    sincos(heading + wave.x, direction.y, direction.x);
+    const float omega = sqrt(9.81 * wave.y);
+    float s, c;
+    sincos(wave.y * dot(direction, xy) - omega * time + wave.z, s, c);
+    result += float4(direction * (wave.y * c * profile.WaveParams.w), s, -omega * c) * wave.w;
+    weight += wave.w;
+  }
+  return result * (profile.WaveParams.x / max(weight, 1.0e-6));
+}
+
 // The two profiles of the draw itself. Procedural ocean patches have no vertices to carry a pair.
 void GetWaterDrawProfilePair(out uint profileA, out uint profileB)
 {

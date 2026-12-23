@@ -6,8 +6,7 @@ DESKTOP
 [COMPUTESHADER]
 
 #include <Shaders/Common/Common.h>
-#include <Shaders/Water/WaterSimulationConstants.h>
-#include <Shaders/Water/WaterSpectrumShape.h>
+#include <Shaders/Water/WaterSpectrumSampling.h>
 
 // The wave field of every cascade at the current time, in the frequency domain. Stateless: the random amplitudes
 // are a hash of the wave vector and the profile's seed, so nothing has to be kept from frame to frame and a profile
@@ -21,50 +20,6 @@ DESKTOP
 StructuredBuffer<plWaterGpuSpectrumProfile> WaterSpectrumProfiles;
 RWTexture2DArray<float4> WaterSpectrumFrequencyA;
 RWTexture2DArray<float4> WaterSpectrumFrequencyB;
-
-uint HashWaterSpectrum(uint value)
-{
-  value ^= value >> 16;
-  value *= 0x7feb352du;
-  value ^= value >> 15;
-  value *= 0x846ca68bu;
-  return value ^ (value >> 16);
-}
-
-// Two independent normal deviates for one wave vector.
-float2 WaterGaussianPair(int2 waveIndex, uint seed)
-{
-  const uint h0 = HashWaterSpectrum(uint(waveIndex.x + 32768) ^ (HashWaterSpectrum(uint(waveIndex.y + 32768) ^ seed) * 0x9e3779b9u));
-  const uint h1 = HashWaterSpectrum(h0 ^ 0x68bc21ebu);
-  const float u0 = (float(h0 >> 8) + 1.0) / 16777217.0;
-  const float u1 = float(h1 >> 8) / 16777216.0;
-  const float radius = sqrt(-2.0 * log(u0));
-  float s;
-  float c;
-  sincos(6.2831853 * u1, s, c);
-  return float2(radius * c, radius * s);
-}
-
-// The amplitude of one wave of the lattice before time is applied.
-float2 WaterInitialAmplitude(int2 waveIndex, float domainLength, float bandLow, float bandHigh, plWaterGpuSpectrumProfile profile, uint seed)
-{
-  const float deltaK = 6.2831853 / domainLength;
-  const float2 k = float2(waveIndex) * deltaK;
-  const float waveNumber = length(k);
-  // Each cascade carries its own band and nothing else, so no wave is counted in two cascades.
-  if (waveNumber < max(bandLow, deltaK * 0.5) || waveNumber >= bandHigh)
-    return 0.0;
-
-  const float2 wind = normalize(profile.WindDirectionSpeedAmplitude.xy + float2(1.0e-5, 0.0));
-  const float density = WaterSpectrumDensity(k.x, k.y, wind.x, wind.y, profile.WaveParams.x, float(profile.ProfileParams.y));
-  const float amplitude = sqrt(max(density, 0.0)) * deltaK * profile.WaveParams.w;
-  return WaterGaussianPair(waveIndex, seed) * (amplitude * 0.70710678);
-}
-
-float2 ComplexMultiply(float2 a, float2 b)
-{
-  return float2(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x);
-}
 
 // A + iB for two complex numbers.
 float2 ComplexPack(float2 a, float2 b)
@@ -99,7 +54,7 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
   const float resolution = float(size);
   const float baseWavelength = max(profile.WaveParams.x, 0.05);
   const float domainLength = WaterCascadeLength(baseWavelength, float(cascadeIndex), float(cascadeCount));
-  const float bandHigh = WaterCascadeBandHigh(baseWavelength, float(cascadeIndex), float(cascadeCount), resolution);
+  const float bandHigh = WaterEffectiveBandHigh(baseWavelength, float(cascadeIndex), float(cascadeCount), resolution, profile.BandParams.x);
   const float bandLow = WaterCascadeBandLow(baseWavelength, float(cascadeIndex), float(cascadeCount), resolution);
   const uint seed = profile.ProfileParams.x ^ (cascadeIndex * 0x85ebca6bu);
 
@@ -110,22 +65,25 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
   const float waveNumber = length(k);
   float s;
   float c;
-  sincos(sqrt(9.81 * waveNumber) * WaterSimulationTime.x, s, c);
+  // With the positive inverse transform, -omega*t sends the dominant +k lobe downwind.
+  const float phaseSign = WaterSpectrumPhaseSign(profile.BandParams.x);
+  sincos(phaseSign * sqrt(9.81 * waveNumber) * WaterSimulationTime.x, s, c);
 
-  // h(k, t) = h0(k) e^(i w t) + conj(h0(-k)) e^(-i w t): a real height field whose waves travel the way they face.
+  // Combine opposite modes as a conjugate pair to keep the height field real.
   const float2 height = ComplexMultiply(h0, float2(c, s)) + ComplexMultiply(float2(h0Opposite.x, -h0Opposite.y), float2(c, -s));
 
   const float2 direction = waveNumber > 1.0e-6 ? k / waveNumber : float2(0.0, 0.0);
   const float2 iHeight = float2(-height.y, height.x);
-  // Horizontal displacement pulls the surface towards the crests: D = -i (k / |k|) h. Slope: grad h = i k h.
-  const float2 displacementX = -iHeight * direction.x;
-  const float2 displacementY = -iHeight * direction.y;
+  // For h = cos(kx), D = -sin(kx) compresses the crest at x = 0. Keep the old sign for legacy profiles.
+  const float chopSign = profile.BandParams.x > 0.0 ? 1.0 : -1.0;
+  const float2 displacementX = chopSign * iHeight * direction.x;
+  const float2 displacementY = chopSign * iHeight * direction.y;
   const float2 slopeX = iHeight * k.x;
   const float2 slopeY = iHeight * k.y;
   // Derivatives of the displacement, for the Jacobian that says where the surface folds: d/dx = i kx.
-  const float2 displacementXX = height * (k.x * direction.x);
-  const float2 displacementYY = height * (k.y * direction.y);
-  const float2 displacementXY = height * (k.y * direction.x);
+  const float2 displacementXX = -chopSign * height * (k.x * direction.x);
+  const float2 displacementYY = -chopSign * height * (k.y * direction.y);
+  const float2 displacementXY = -chopSign * height * (k.y * direction.x);
 
   WaterSpectrumFrequencyA[dispatchThreadId] = float4(ComplexPack(height, displacementX), ComplexPack(displacementY, slopeX));
   WaterSpectrumFrequencyB[dispatchThreadId] = float4(ComplexPack(slopeY, displacementXX), ComplexPack(displacementYY, displacementXY));

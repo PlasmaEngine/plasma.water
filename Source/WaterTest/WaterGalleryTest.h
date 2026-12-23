@@ -15,6 +15,7 @@ public:
   enum class Scene
   {
     OpenOcean,   ///< Deep water to the horizon with a few rocks, at three wind strengths.
+    RollingStorm, ///< Large swells seen head-on and across the wind.
     Beach,       ///< A sand slope running into the sea: shore fade, shore foam and depth tint.
     ShadedCove,  ///< A cliff between a low sun and the water: what water does in shadow.
     RiverNetwork, ///< A lake, a river that leaves it and reaches the sea: junctions at both ends of one river.
@@ -31,12 +32,14 @@ public:
     float m_fClockSeconds = -1.0f; ///< Sets the water's clock to this before the shot settles. Negative: leave it running.
   };
 
-  plResult SetupScene(Scene scene, plUInt32 uiVariant = 0);
+  plResult SetupScene(Scene scene, plUInt32 uiVariant, bool bCapture);
   plArrayPtr<const Shot> GetShots(Scene scene) const;
   void SetShot(const Shot& shot);
 
   /// False if a body of the scene has no geometry or a junction did not resolve. Logs which.
   bool CheckSceneIsValid();
+  void CheckSwellAgainstQueries();
+  void UpdateMarker();
 
   /// Saves the last screenshot as <output>/Gallery/<name>.png.
   plResult SaveShot(plStringView sName);
@@ -49,11 +52,12 @@ private:
   plGameObject* AddBox(const char* szName, const plVec3& vCenter, const plVec3& vSize, const plColor& color, const plQuat& qRotation = plQuat::MakeIdentity());
   /// A height field over a rectangle, as sand below 0.6 m and grass above. Gives water real banks and a real bed.
   void AddTerrain(const char* szName, const plVec2& vMin, const plVec2& vMax, float fCellSize, const plDelegate<float(const plVec2&)>& height);
-  plGameObject* AddWaterBody(const char* szName, plWaterBodyType::Enum type, const plWaterProfileResourceHandle& hProfile, plArrayPtr<const plVec3> spline, bool bClosed, float fHeight = 0.0f);
+  plGameObject* AddWaterBody(const char* szName, plWaterBodyType::Enum type, const plWaterProfileResourceHandle& hProfile, plArrayPtr<const plVec3> spline, bool bClosed, float fHeight = 0.0f, float fOceanPatchSize = 32.0f);
   void AddJunction(plGameObject* pRiver, plGameObject* pOther, const plVec3& vPosition, bool bRiverEnd);
-  void AddSunAndSky(const plVec3& vToSun, float fLux);
+  void AddSunAndSky(const plVec3& vToSun, float fLux, bool bOvercast = false);
 
   plMeshResourceHandle m_hBoxMesh;
+  plGameObjectHandle m_hMarker;
   plDynamicArray<plMeshResourceHandle> m_TerrainMeshes;
   plUInt32 m_uiTerrainCounter = 0;
   plUInt32 m_uiProfileCounter = 0;
@@ -79,6 +83,7 @@ protected:
     RiverNetwork,
     RiverBend,
     TierTiming,
+    RollingStorm,
   };
 
   virtual void SetupSubTests() override;

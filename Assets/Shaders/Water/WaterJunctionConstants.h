@@ -16,7 +16,7 @@ CONSTANT_BUFFER2(plWaterJunctionConstants, 7, BG_DRAW_CALL)
   FLOAT4(MainLightDirection);   // xyz: direction from the surface towards the light, w: unused
   FLOAT4(MainLightColorIntensity); // rgb: light color * intensity (physical units), w: unused
   FLOAT4(InteractionWindowParams); // xy: world-space center of the valid interaction window (camera anchor), z: inner half extent in meters, w: atlas contains live data
-  FLOAT4(WaterQualityParams);      // x: maximum inline SSR steps, yzw: reserved
+  FLOAT4(WaterQualityParams);      // x: maximum inline SSR steps, yzw: normalized sunlight shared with underwater
   FLOAT4(TessellationParams);      // x: max factor, y: target edge pixels, z: interaction factor, w: interaction bounds valid
   FLOAT4(ActiveInteractionBounds); // world-space min.xy / max.xy of live interaction annuli
 };

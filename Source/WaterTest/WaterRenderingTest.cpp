@@ -438,6 +438,12 @@ plResult plWaterRenderingTestApplication::SetupScene(SceneVariant variant)
     m_pWorld->Clear();
     m_pWorld->GetRandomNumberGenerator().Initialize(0x57415445u);
     m_pWorld->GetClock().Reset(false);
+    // Only the interaction fixture mirrors editor mode, where water runs on the wall clock.
+    // Restore simulation for subsequent scenes and compare caustics at repeatable ticks.
+    m_pWorld->SetWorldSimulationEnabled(variant != SceneVariant::FlatLitWater);
+    m_pWorld->GetClock().SetFixedTimeStep(bProjectedCaustics ? plTime::MakeFromSeconds(1.0 / 60.0) : plTime::MakeZero());
+    if (bProjectedCaustics)
+      m_pWorld->GetOrCreateModule<plWaterWorldModule>()->ResetSimulationClock();
 
     plGameObjectDesc objectDesc;
     const bool bLake = variant == SceneVariant::ReflectedCaustics || bDistance || bLakeJunction;
@@ -542,13 +548,6 @@ plResult plWaterRenderingTestApplication::SetupScene(SceneVariant variant)
       plDirectionalLightComponent::CreateComponent(pSunObject, pSun);
       const float fTestIntensity = variant == SceneVariant::UnderwaterDimSun ? 5.0f : 10.0f;
       pSun->SetIntensity(bTestSun ? fTestIntensity : (variant == SceneVariant::FlatLitWater ? 3.0f : 60.0f));
-
-      if (variant == SceneVariant::FlatLitWater)
-      {
-        // Mirror the editor's EDIT mode: world simulation off, the water module ticks from wall clock. The
-        // interaction lifecycle must behave identically there - it once froze in exactly this configuration.
-        m_pWorld->SetWorldSimulationEnabled(false);
-      }
     }
 
     if (variant == SceneVariant::FlatLitWater)
@@ -834,6 +833,14 @@ plResult plGameEngineTestWaterRendering::InitializeSubTest(plInt32 iIdentifier)
 {
   PL_SUCCEED_OR_RETURN(SUPER::InitializeSubTest(iIdentifier));
 
+  // This small pipeline has no depth prepass. Testing equal against the cleared depth discards
+  // the entire receiver, so a caustic comparison would only measure changes in the water itself.
+  if (auto* pWriteDepth = static_cast<plCVarBool*>(plCVar::FindCVarByName("Rendering.OpaqueForward.WriteDepth")))
+  {
+    m_bPreviousWriteDepth = pWriteDepth->GetValue();
+    *pWriteDepth = true;
+  }
+
   m_iFrame = -1;
   m_iLifecyclePhase = 0;
   m_uiPhaseStartTick = 0;
@@ -960,13 +967,14 @@ namespace
         const plUInt8* pEnabled = enabled.GetPixelPointer<plUInt8>(0, 0, 0, x, y);
         const float fDisabledLuminance =
           (0.2126f * pDisabled[0] + 0.7152f * pDisabled[1] + 0.0722f * pDisabled[2]) / 255.0f;
-        const float fEnabledLuminance =
-          (0.2126f * pEnabled[0] + 0.7152f * pEnabled[1] + 0.0722f * pEnabled[2]) / 255.0f;
-        const float fPositiveDelta = plMath::Max(fEnabledLuminance - fDisabledLuminance, 0.0f);
+        // Compare in integer units of 1/10000 of an 8-bit code. Subtracting two rounded floats
+        // classified some exact two-code dither differences as strictly greater than two.
+        const plInt32 iDelta = 2126 * (pEnabled[0] - pDisabled[0]) + 7152 * (pEnabled[1] - pDisabled[1]) + 722 * (pEnabled[2] - pDisabled[2]);
+        const float fPositiveDelta = plMath::Max(iDelta, 0) / 2550000.0f;
         fBaselineSum += fDisabledLuminance;
         fPositiveDeltaSum += fPositiveDelta;
         result.m_fPeakPositiveDelta = plMath::Max(result.m_fPeakPositiveDelta, fPositiveDelta);
-        if (fPositiveDelta > 2.0f / 255.0f)
+        if (iDelta > 2 * 10000)
           ++uiPositiveChangedPixels;
         ++uiPixelCount;
       }
@@ -1267,6 +1275,15 @@ plTestAppRun plGameEngineTestWaterRendering::RunProjectedCausticsTest(bool bRefl
       return plTestAppRun::Quit;
     const ProjectedCausticDifference difference = ComputeProjectedCausticDifference(m_BaselineImage, enabledImage);
     const char* szLobe = bReflected ? "Reflected" : "Transmitted";
+    if (bExpectVisible && plEnvironmentVariableUtils::IsVariableSet("PL_WATER_CAPTURE"))
+    {
+      plStringBuilder path(":imgout/", szLobe, "Off.png");
+      PL_TEST_BOOL(m_BaselineImage.SaveTo(path).Succeeded());
+      path.Set(":imgout/", szLobe, "On.png");
+      PL_TEST_BOOL(enabledImage.SaveTo(path).Succeeded());
+      plLog::Info("{} receiver luminance {}, peak gain {}, coverage {}", szLobe, difference.m_fBaselineMeanLuminance,
+        difference.m_fPeakPositiveDelta, difference.m_fPositiveChangedFraction);
+    }
     PL_TEST_BOOL_MSG(difference.m_fBaselineMeanLuminance > 0.002f,
       "%s caustics require an already-lit receiver (baseline center luminance %f).",
       szLobe, difference.m_fBaselineMeanLuminance);
@@ -1302,6 +1319,8 @@ plTestAppRun plGameEngineTestWaterRendering::RunProjectedCausticsTest(bool bRefl
 plTestAppRun plGameEngineTestWaterRendering::RunInteractionDisplacementTest()
 {
   ++m_iFrame;
+  if (m_iFrame == 0)
+    m_InteractionStart = plTime::Now();
   m_pOwnApplication->Run();
   if (m_pOwnApplication->WasQuitRequested())
     return plTestAppRun::Quit;
@@ -1316,8 +1335,8 @@ plTestAppRun plGameEngineTestWaterRendering::RunInteractionDisplacementTest()
     return true;
   };
 
-  // Full interaction lifecycle, timed in 60 Hz SIMULATION ticks (frames run much faster than sim time when
-  // vsync is off): splash -> visible ring -> ring DECAYS -> a second splash produces a NEW ring. Each stage
+  // Full interaction lifecycle, timed in 60 Hz simulation ticks:
+  // splash -> visible ring -> ring DECAYS -> a second splash produces a NEW ring. Each stage
   // has failed independently in the past.
   const plUInt64 uiTick = m_pOwnApplication->GetWaterSimulationTick();
 
@@ -1467,8 +1486,9 @@ plTestAppRun plGameEngineTestWaterRendering::RunInteractionDisplacementTest()
     }
   }
 
-  // Safety net so a stalled simulation cannot hang the test forever.
-  if (m_iFrame > 8000)
+  // The sequence needs over 16 wall-clock seconds. Off-screen rendering can finish
+  // thousands of frames before then, so a frame count cannot detect a stalled clock.
+  if (plTime::Now() - m_InteractionStart > plTime::MakeFromSeconds(60))
   {
     PL_TEST_FAILURE("Water interaction lifecycle test timed out - the simulation tick is not advancing", "");
     return plTestAppRun::Quit;
@@ -1570,6 +1590,9 @@ plTestAppRun plGameEngineTestWaterRendering::RunSubTest(plInt32 iIdentifier, plU
 
 plResult plGameEngineTestWaterRendering::DeInitializeSubTest(plInt32 iIdentifier)
 {
+  if (auto* pWriteDepth = static_cast<plCVarBool*>(plCVar::FindCVarByName("Rendering.OpaqueForward.WriteDepth")))
+    *pWriteDepth = m_bPreviousWriteDepth;
+
   if (m_bRestoreGpuStats)
   {
     if (auto* pVar = plCVar::FindCVarByName("Rendering.Profiling.GPUStats"); pVar && pVar->GetType() == plCVarType::Bool)

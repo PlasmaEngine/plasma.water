@@ -8,6 +8,7 @@
 #include <GameEngine/Interfaces/WaterWorldModule.h>
 #include <RendererCore/Debug/DebugRenderer.h>
 #include <RendererCore/Meshes/MeshBufferResource.h>
+#include <RendererCore/Textures/Texture2DResource.h>
 #include <WaterPlugin/Resources/WaterProfileResource.h>
 #include <WaterPlugin/Utils/WaterGeometry.h>
 #include <WaterPlugin/WaterPluginDLL.h>
@@ -16,8 +17,17 @@ class plOceanComponent;
 struct plWaterAttachmentAnchor;
 struct plWaterGpuProfile;
 
+struct plWaterSurfaceRange
+{
+  plUInt32 m_uiFirstPrimitive = 0;
+  plUInt32 m_uiPrimitiveCount = 0;
+  plTexture2DResourceHandle m_hNormal[2];
+  plTexture2DResourceHandle m_hFoam[2];
+};
+
 struct PL_WATER_DLL plWaterFiniteMeshLod
 {
+  plHybridArray<plWaterSurfaceRange, 2> m_SurfaceRanges;
   plMeshBufferResourceHandle m_hSurfaceMesh;
   plMeshBufferResourceHandle m_hVolumeMesh;
   plUInt32 m_uiSurfacePrimitiveCount = 0;
@@ -187,6 +197,11 @@ public:
   virtual bool TrySampleSurfaceAtTime(const plWaterSurfaceQuery& query, plTime simulationTime, plWaterSurfaceResult& out_result) const override;
   virtual bool TrySampleSurfaceAtTick(const plWaterSurfaceQuery& query, plUInt64 uiSimulationTick, plWaterSurfaceResult& out_result) const override;
   virtual plUInt64 GetSimulationTick() const override;
+  plUuid GetSimulationEpoch() const
+  {
+    PL_LOCK(m_Mutex);
+    return m_SimulationEpoch;
+  }
   virtual plTime GetFixedSimulationStep() const override;
   virtual void AddInteraction(plWaterInteraction interaction) override;
   virtual plUInt64 CopyInteractionsSince(plUInt64 uiAfterSequence, plDynamicArray<plWaterInteraction>& out_interactions) const override;
@@ -245,6 +260,7 @@ private:
   struct BodySlot
   {
     plWaterBodySnapshot m_Data;
+    plVec4 m_Swell[16];
     plUInt32 m_uiGeneration = 1;
     bool m_bInUse = false;
   };
@@ -286,7 +302,7 @@ private:
   bool IsExcluded(const BodySlot& slot, const plWaterSurfaceQuery& query) const;
   void ApplyJunctions(const plWaterSurfaceQuery& query, plUInt64 uiSimulationTick, plWaterSurfaceResult& inout_result) const;
   plUInt64 ResolveConnectedNetworkId(plWaterBodyId bodyId) const;
-  static void EvaluateWaves(const plWaterProfileResourceDescriptor& profile, const plVec2& position, const plVec2& primaryDirection,
+  static void EvaluateWaves(const BodySlot& slot, const plVec2& position, const plVec2& primaryDirection,
     float fAmplitudeScale, double fTime,
     float& out_fHeight, plVec3& out_normal, plVec3& out_velocity);
   void FlushPendingInteractions();
@@ -302,6 +318,7 @@ private:
   plDynamicArray<plWaterInteraction> m_Interactions;
   plUInt64 m_uiNextInteractionSequence = 1;
   plUInt64 m_uiSimulationTick = 0;
+  plUuid m_SimulationEpoch = plUuid::MakeUuid();
   double m_fSimulationAccumulator = 0.0;
   plTime m_LastWallClockTime;
   /// Bodies that changed since the last update and have not had their draft yet.

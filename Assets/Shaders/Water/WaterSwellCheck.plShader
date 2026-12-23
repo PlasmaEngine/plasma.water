@@ -1,0 +1,71 @@
+[PLATFORMS]
+DESKTOP
+
+[PERMUTATIONS]
+
+[COMPUTESHADER]
+
+#include <Shaders/Common/Common.h>
+#include <Shaders/Water/WaterProfile.h>
+#include <Shaders/Water/WaterSpectrumSampling.h>
+#include <Shaders/Water/WaterScattering.h>
+
+// Water Gallery readback. Use the actual table layout and vertex evaluator, including the velocity term.
+RWStructuredBuffer<float4> WaterSwellSamples BIND_GROUP(BG_RENDER_PASS);
+
+// Sum the squared complex coefficients over a complete High lattice. Parseval gives RMS
+// without needing an extra set of transforms. Sample both cutoff settings at the same seeds.
+float2 SpectrumPower(uint index, plWaterGpuProfile water)
+{
+  const uint cascade = index / (128u * 128u);
+  const int2 k = int2(index % 128u, (index / 128u) % 128u) - 64;
+  const float tile = WaterCascadeLength(water.WaveParams.y, float(cascade), 3.0);
+  const float low = WaterCascadeBandLow(water.WaveParams.y, float(cascade), 3.0, 128.0);
+  const float high = WaterEffectiveBandHigh(water.WaveParams.y, float(cascade), 3.0, 128.0, 0.5);
+  plWaterGpuSpectrumProfile p = (plWaterGpuSpectrumProfile)0;
+  p.ProfileParams.y = 2u; // Gallery ocean uses JONSWAP.
+  p.WindDirectionSpeedAmplitude.xy = water.WindAndFlow.xy;
+  p.WaveParams = float4(water.WaveParams.y, 0, 0, 1);
+  float power = 0.0;
+  [loop]
+  for (uint i = 0u; i < 8u; ++i)
+  {
+    const uint seed = (0xc0ffeeu + i) ^ (cascade * 0x85ebca6bu);
+    const float2 a = WaterInitialAmplitude(k, tile, low, high, p, seed);
+    const float2 b = WaterInitialAmplitude(-k, tile, low, high, p, seed);
+    const float2 h = a + float2(b.x, -b.y);
+    power += dot(h, h) / 8.0;
+  }
+  const float high2 = WaterEffectiveBandHigh(water.WaveParams.y, float(cascade), 3.0, 128.0, 2.0);
+  return float2(power, length(float2(k) * (6.2831853 / tile)) < high2 ? power : 0.0);
+}
+
+[numthreads(64, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID)
+{
+  const float2 xy = (float2(id.x % 32u, id.x / 32u) - 16.0) * 1.5;
+  const uint index = id.y * 1024u + id.x;
+  const float2 swell = EvaluateWaterSwell(WaterProfiles[0], xy, float2(1, 0), float(id.y) / 60.0).zw;
+  float2 power = 0.0;
+  if (index < 3u * 128u * 128u)
+    power = SpectrumPower(index, WaterProfiles[0]);
+  // The following reference samples are outside the frequency grid. Keep them in linear space.
+  if (index >= 49152u && index < 49161u)
+  {
+    const uint row = (index - 49152u) / 3u;
+    const float distanceInWater = row == 0u ? 0.5 : (row == 1u ? 2.0 : 8.0);
+    const uint rate = 30u << row;
+    float foam = 1.0;
+    [loop]
+    for (uint frame = 0u; frame < rate * 5u; ++frame)
+      foam = WaterFoamDecay(foam, 1.0 / float(rate));
+    power = float2(WaterTransmission(WaterProfiles[0].AbsorptionAndRoughness.xyz, distanceInWater)[index % 3u], foam);
+  }
+  if (index == 49161u)
+  {
+    // A +X frequency one quarter period later, evaluated at x = wavelength / 4.
+    const float spatial = 1.570796327;
+    power = float2(cos(spatial + spatial * WaterSpectrumPhaseSign(0.5)), cos(spatial + spatial * WaterSpectrumPhaseSign(0.0)));
+  }
+  WaterSwellSamples[index] = float4(swell, power);
+}

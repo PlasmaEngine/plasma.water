@@ -36,6 +36,7 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
   const float2 uv = (float2(pixel) + 0.5) / float2(atlasSize);
 
   float height = 0.0;
+  float contact = 0.0;
   float2 slope = 0.0;
 
   const uint tileCount = max(simulationStep.w, 1u);
@@ -68,6 +69,9 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
     const float contactRadius = max(interaction.PositionRadius.w, 0.1);
     const float ringRadius = contactRadius + timing.y * age;                       // grows at the propagation speed
     const float ringWidth = max(contactRadius * 0.5, 200.0 / float(atlasSize.x)); // >= 2 texels
+    // This footprint vanishes before the ring's inner bound leaves the source tile.
+    const float freshness = 1.0 - smoothstep(0.0, min(0.35, contactRadius / max(timing.y, 0.01)), age);
+    contact = max(contact, freshness * (1.0 - smoothstep(0.25 * contactRadius, 1.5 * contactRadius, r)));
     const float x = (r - ringRadius) / ringWidth;
     if (abs(x) > 4.0)
       continue; // conservative CPU tile overlap can include pixels just outside the annulus
@@ -90,5 +94,5 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID)
     slope += radialDir * (dhdr * (100.0 / 512.0));
   }
 
-  WaterInteractionOutput[uint3(pixel, 0)] = float4(height, 0.0, slope);
+  WaterInteractionOutput[uint3(pixel, 0)] = float4(height, contact, slope);
 }

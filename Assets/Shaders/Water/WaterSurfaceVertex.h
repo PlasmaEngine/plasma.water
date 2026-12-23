@@ -15,6 +15,9 @@ struct WaterWaveField
   float2 Gradient;     // height gradient: the normal is normalize(-Gradient, 1)
   float Foam;          // spectrum fold foam, 0..1
   float RippleCeiling; // largest interaction ripple height this profile allows (m)
+  float BaseHeight;
+  float2 BaseGradient;
+  float Matching;
 };
 
 WaterWaveField EvaluateWaterProfileWaves(plWaterGpuProfile profile, float3 baseWorldPosition, float waveAttenuation,
@@ -31,25 +34,33 @@ WaterWaveField EvaluateWaterProfileWaves(plWaterGpuProfile profile, float3 baseW
 
   const uint cascadeSlots = max(spectrumLayers / 4u, 1u);
   const uint cascadeCount = spectrumLayers > 0u ? min(min((uint)profile.SpectrumParams.y, cascadeSlots), 4u) : 0u;
-  // With a spectrum, the four deterministic swells give half their height to it: they are what gameplay queries
-  // follow, and on their own they are too regular to pass for a sea. plWaterSpectrum::s_fBaseWaveShare in C++.
+  // The legacy four-component surface changes amplitude with the tier.
   const float baseShare = cascadeCount > 0u ? 0.5 : 1.0;
 
-  float3 waveOffset;
-  float3 waveNormal;
-  EvaluateWaterGerstner(wavePosition, simulationTime, waveParams.x * baseShare * waveAttenuation,
-    waveParams.y, waveParams.z, waveParams.w, waveDirection, waveOffset, waveNormal);
-
   WaterWaveField field;
-  field.Offset = waveOffset;
-  field.Gradient = -waveNormal.xy / max(waveNormal.z, 0.1);
-  if (usesVertexFlow)
+  field.Matching = step(0.5, profile.SwellParams.x);
+  [branch]
+  if (field.Matching > 0.0)
   {
-    // From the river's coordinates back to the world: "along" is the flow direction here, "across" is to its left.
-    const float2 acrossDirection = float2(-vertexFlowDirection.y, vertexFlowDirection.x);
-    field.Offset.xy = vertexFlowDirection * waveOffset.x + acrossDirection * waveOffset.y;
-    field.Gradient = vertexFlowDirection * field.Gradient.x + acrossDirection * field.Gradient.y;
+    const float4 swell = EvaluateWaterSwell(profile, baseWorldPosition.xy, vertexFlowDirection, simulationTime) * waveAttenuation;
+    field.Offset = float3(0.0, 0.0, swell.z);
+    field.Gradient = swell.xy;
   }
+  else
+  {
+    float3 waveNormal;
+    EvaluateWaterGerstner(wavePosition, simulationTime, waveParams.x * baseShare * waveAttenuation,
+      waveParams.y, waveParams.z, waveParams.w, waveDirection, field.Offset, waveNormal);
+    field.Gradient = -waveNormal.xy / max(waveNormal.z, 0.1);
+    if (usesVertexFlow)
+    {
+      const float2 acrossDirection = float2(-vertexFlowDirection.y, vertexFlowDirection.x);
+      field.Offset.xy = vertexFlowDirection * field.Offset.x + acrossDirection * field.Offset.y;
+      field.Gradient = vertexFlowDirection * field.Gradient.x + acrossDirection * field.Gradient.y;
+    }
+  }
+  field.BaseHeight = field.Offset.z;
+  field.BaseGradient = field.Gradient;
   field.Foam = 0.0;
   field.RippleCeiling = profile.SpectrumParams.z > 0.0 ? profile.SpectrumParams.z : max(waveParams.x * 2.0, 0.5);
 
@@ -69,9 +80,9 @@ WaterWaveField EvaluateWaterProfileWaves(plWaterGpuProfile profile, float3 baseW
       const float lod = max(log2(vertexSpacing * resolution / domainLength), 0.0);
       const float4 displacement = WaterSpectrumDisplacement.SampleLevel(LinearSampler, float3(spectrumUV, firstSpectrumLayer + cascade), lod);
       const float4 slope = WaterSpectrumSlope.SampleLevel(LinearSampler, float3(spectrumUV, firstSpectrumLayer + cascade), lod);
-      field.Offset += displacement.xyz * waveAttenuation;
-      field.Gradient += slope.xy * waveAttenuation;
-      field.Foam = max(field.Foam, displacement.w);
+      field.Offset += displacement.xyz * (waveAttenuation * profile.SwellParams.w);
+      field.Gradient += slope.xy * (waveAttenuation * profile.SwellParams.w);
+      field.Foam = max(field.Foam, displacement.w * profile.SwellParams.w);
     }
   }
 
@@ -103,10 +114,13 @@ VS_OUT EvaluateWaterSurfaceVertex(float3 baseWorldPosition, float2 uv, float wav
   {
     const WaterWaveField other = EvaluateWaterProfileWaves(LoadWaterProfile(profileIndexB), baseWorldPosition, waveAttenuation,
       vertexFlowDirection, uv, simulationTime, spectrumLayers, vertexSpacing);
-    // Two wave fields that have nothing to do with each other: a plain cross-fade would leave the water flattest
-    // where they are mixed half and half. Weights whose squares add up to one keep the wave energy level across the mix.
-    const float weightA = sqrt(1.0 - profileBlend);
-    const float weightB = sqrt(profileBlend);
+    // Matched queries interpolate heights linearly. Retain legacy equal-power blending otherwise.
+    const bool matchedPair = field.Matching * other.Matching > 0.5;
+    const float weightA = matchedPair ? 1.0 - profileBlend : sqrt(1.0 - profileBlend);
+    const float weightB = matchedPair ? profileBlend : sqrt(profileBlend);
+    field.BaseHeight = field.BaseHeight * weightA + other.BaseHeight * weightB;
+    field.BaseGradient = field.BaseGradient * weightA + other.BaseGradient * weightB;
+    field.Matching = matchedPair ? 1.0 : 0.0;
     field.Offset = field.Offset * weightA + other.Offset * weightB;
     field.Gradient = field.Gradient * weightA + other.Gradient * weightB;
     field.Foam = lerp(field.Foam, other.Foam, profileBlend);
@@ -115,8 +129,14 @@ VS_OUT EvaluateWaterSurfaceVertex(float3 baseWorldPosition, float2 uv, float wav
 
   float3 waveOffset = field.Offset;
   float3 waveNormal = normalize(float3(-field.Gradient, 1.0));
+  const uint debugMode = GET_PUSH_CONSTANT(plWaterDrawConstants, PatchParams).z;
+  if (debugMode == 22u)
+  {
+    waveOffset = float3(0.0, 0.0, field.BaseHeight);
+    waveNormal = normalize(float3(-field.BaseGradient, 1.0));
+  }
 
-  if (waveAttenuation > 0.0)
+  if (waveAttenuation > 0.0 && debugMode != 22u)
   {
     float4 interaction = 0.0;
     if (InteractionWindowParams.w > 0.5)
@@ -126,6 +146,13 @@ VS_OUT EvaluateWaterSurfaceVertex(float3 baseWorldPosition, float2 uv, float wav
 
     interaction.x = clamp(interaction.x, -field.RippleCeiling, field.RippleCeiling);
     const float2 interactionGradient = DecodeWaterInteractionGradient(interaction);
+    if (field.Matching > 0.5 && interaction.y > 0.0)
+    {
+      // Suppress cosmetic chop at a fresh contact, keeping the queried wave and the ripple itself.
+      const float contact = saturate(interaction.y);
+      waveOffset = lerp(waveOffset, float3(0.0, 0.0, field.BaseHeight), contact);
+      waveNormal = normalize(float3(-lerp(field.Gradient, field.BaseGradient, contact), 1.0));
+    }
 
     // Interactions remain a height-field deformation. Shifting vertices laterally by opposing ring gradients
     // can invert adjacent triangles; the resulting vertical fans were previously mistaken for tessellation.
@@ -137,8 +164,14 @@ VS_OUT EvaluateWaterSurfaceVertex(float3 baseWorldPosition, float2 uv, float wav
   output.WorldPosition = baseWorldPosition + waveOffset;
   output.Normal = waveNormal;
   output.TexCoord0 = uv;
+#if WATER_GEOMETRY_SOURCE != WATER_GEOMETRY_SOURCE_FINITE
+  // Ocean patches have no ribbon UVs. Carry the sampling footprint and elevation above still water.
+  output.TexCoord0 = float2(vertexSpacing, waveOffset.z);
+#endif
   output.BaseWorldXY = baseWorldPosition.xy;
   output.SpectrumFoam = saturate(field.Foam) * waveAttenuation;
+  if (debugMode == 22u || debugMode == 23u)
+    output.SpectrumFoam = debugMode == 22u ? field.BaseHeight : field.Offset.z - field.BaseHeight;
 #if WATER_GEOMETRY_SOURCE == WATER_GEOMETRY_SOURCE_FINITE
   output.Tangent = float3(vertexFlowDirection, 0.0);
   output.BiTangent = float3(-vertexFlowDirection.y, vertexFlowDirection.x, 0.0);

@@ -13,17 +13,16 @@ SHADING_QUALITY = SHADING_QUALITY_NORMAL
 
 [RENDERSTATE]
 
-// The surface pass attaches the opaque depth buffer (read-only via DepthWrite=false) so hardware early-Z
-// rejects occluded water before the expensive pixel shader runs. The attributes/volume passes render to
-// single-sample attribute targets and cannot attach the potentially multisampled scene depth - they reject
-// occluded fragments manually in the shader instead.
-DepthWrite = false
+// The surface starts with a copy of scene depth. Attributes and exits clear their own
+// single-sample depth attachment. In each case the closest wave wins regardless of draw order.
 CullMode = CullMode_None
-#if WATER_RENDER_PASS == WATER_RENDER_PASS_SURFACE
+#if WATER_RENDER_PASS == WATER_RENDER_PASS_CAUSTIC_FIELD
+DepthWrite = false
+DepthTest = false
+#else
+DepthWrite = true
 DepthTest = true
 DepthTestFunc = CompareFunc_LessEqual
-#else
-DepthTest = false
 #endif
 #if RENDER_PASS == RENDER_PASS_WIREFRAME
 WireFrame = true
@@ -277,14 +276,9 @@ VS_OUT main(WaterTessellationFactors factors, OutputPatch<VS_OUT, 3> patch,
 #if CAMERA_MODE == CAMERA_MODE_STEREO
   s_ActiveCameraEyeIndex = patch[0].RenderTargetArrayIndex;
 #endif
-  // A point of a ring seam lies between two corners that are both on the seam; the third corner's weight is zero there.
-  float spacingScale = 1.0;
-  if (barycentric.x < 1.0e-4)
-    spacingScale = min(patch[1].SpectrumFoam, patch[2].SpectrumFoam);
-  else if (barycentric.y < 1.0e-4)
-    spacingScale = min(patch[2].SpectrumFoam, patch[0].SpectrumFoam);
-  else if (barycentric.z < 1.0e-4)
-    spacingScale = min(patch[0].SpectrumFoam, patch[1].SpectrumFoam);
+  // At a corner two weights are zero. Choosing either incident edge can give the same vertex
+  // different mip levels in adjacent triangles and split the mesh under large displacements.
+  const float spacingScale = dot(barycentric, float3(patch[0].SpectrumFoam, patch[1].SpectrumFoam, patch[2].SpectrumFoam));
   return EvaluateWaterSurfaceVertex(baseWorldPosition, uv, waveAttenuation, vertexFlowDirection, profilePair, max(spacingScale, 1.0));
 }
 #endif
@@ -310,6 +304,9 @@ VS_OUT main(WaterTessellationFactors factors, OutputPatch<VS_OUT, 3> patch,
 #include <Shaders/Common/GBufferEncoding.h>
 #include <Shaders/Materials/MaterialData.h>
 #include <Shaders/Materials/MaterialInterpolator.h>
+#include <Shaders/Water/WaterScattering.h>
+static bool s_WaterHandlesSun = false;
+#define PL_MATERIAL_HANDLES_PRIMARY_SUN s_WaterHandlesSun
 #include <Shaders/Common/Lighting.h>
 #include <Shaders/Materials/MaterialGIForwardLighting.h>
 #include <Shaders/Water/WaterCausticFieldConstants.h>
@@ -331,15 +328,17 @@ struct WaterSpectrumDetail
 {
   float2 Gradient; // height gradient of the waves between the vertices
   float Variance;  // slope variance of the waves smaller than the pixel: they cannot be drawn, only blur the reflection
-  float Fold;      // how far the surface is folded over itself here, 0..1
+  float Foam;
+  float Compression;
 };
 
-WaterSpectrumDetail EvaluateWaterSpectrumDetail(plWaterGpuProfile profile, float2 baseWorldXY, uint spectrumLayers)
+WaterSpectrumDetail EvaluateWaterSpectrumDetail(plWaterGpuProfile profile, float2 baseWorldXY, uint spectrumLayers, float vertexSpacing)
 {
   WaterSpectrumDetail detail;
   detail.Gradient = 0.0;
   detail.Variance = 0.0;
-  detail.Fold = 0.0;
+  detail.Foam = 0.0;
+  detail.Compression = 0.0;
 
   const uint cascadeSlots = max(spectrumLayers / 4u, 1u);
   const uint cascadeCount = spectrumLayers > 0u ? min(min((uint)profile.SpectrumParams.y, cascadeSlots), 4u) : 0u;
@@ -347,7 +346,6 @@ WaterSpectrumDetail EvaluateWaterSpectrumDetail(plWaterGpuProfile profile, float
     return detail;
 
   const float4 surfaceParams = GET_PUSH_CONSTANT(plWaterDrawConstants, SurfaceParams);
-  const float vertexSpacing = max(surfaceParams.y, 0.01);
   const float resolution = max(surfaceParams.z, 2.0);
   const uint firstSpectrumLayer = min((uint)profile.SpectrumParams.x, 3u) * cascadeSlots;
   [unroll]
@@ -368,14 +366,20 @@ WaterSpectrumDetail EvaluateWaterSpectrumDetail(plWaterGpuProfile profile, float
     // A mip holds the mean of the slopes and the mean of their squares. What is missing between the two is the
     // variance of the slopes that were averaged away.
     detail.Variance += max(pixelSlope.z - dot(pixelSlope.xy, pixelSlope.xy), 0.0);
-    detail.Fold = max(detail.Fold, WaterSpectrumDisplacement.Sample(LinearSampler, uv).w);
+    detail.Foam = max(detail.Foam, WaterSpectrumDisplacement.Sample(LinearSampler, uv).w);
+    detail.Compression = max(detail.Compression, saturate((clamp(profile.FoamParams.y, 0.2, 0.98) - pixelSlope.w) * 3.0));
   }
+  detail.Gradient *= profile.SwellParams.w;
+  detail.Variance *= profile.SwellParams.w * profile.SwellParams.w;
+  detail.Foam *= profile.SwellParams.w;
+  detail.Compression *= profile.SwellParams.w;
   return detail;
 }
-// One detail normal and one foam texture per draw: the drawing body's. A blend with another profile samples the same
-// pair with that profile's scale and drift.
+// Finite surface draws are batched by the ordered pair of profile IDs on the triangle.
 Texture2D WaterNormalTexture BIND_GROUP(BG_DRAW_CALL);
 Texture2D WaterFoamTexture BIND_GROUP(BG_DRAW_CALL);
+Texture2D WaterSecondaryNormalTexture BIND_GROUP(BG_DRAW_CALL);
+Texture2D WaterSecondaryFoamTexture BIND_GROUP(BG_DRAW_CALL);
 
 // Flow mapping. A texture that is simply slid along a current tears apart wherever the current turns, and the longer
 // it runs the worse it gets: after ten minutes in a river bend nothing of the pattern is left. Instead the pattern is
@@ -393,7 +397,7 @@ float4 SampleWaterAlongFlow(Texture2D tex, float2 uv, float2 uvVelocity, float t
 }
 
 // One profile's detail normal: two layers of the normal texture at different scales.
-float2 SampleWaterProfileNormalDetail(plWaterGpuProfile profile, float3 worldPosition, float2 flowVelocity, float simulationTime)
+float2 SampleWaterProfileNormalDetail(Texture2D normalMap, plWaterGpuProfile profile, float3 worldPosition, float2 flowVelocity, float simulationTime)
 {
   if (profile.FoamMaterialParams.w <= 0.5)
     return 0.0;
@@ -405,16 +409,16 @@ float2 SampleWaterProfileNormalDetail(plWaterGpuProfile profile, float3 worldPos
   {
     // A river: the detail travels with the current. A pattern moves against the offset its coordinates are given, so
     // both layers are offset against the flow.
-    detail0 = SampleWaterAlongFlow(WaterNormalTexture, worldPosition.xy * (0.045 * detailScale), -flowVelocity * 0.025, simulationTime).xy * 2.0 - 1.0;
-    detail1 = SampleWaterAlongFlow(WaterNormalTexture, worldPosition.yx * (0.083 * detailScale), -flowVelocity.yx * 0.017, simulationTime).xy * 2.0 - 1.0;
+    detail0 = SampleWaterAlongFlow(normalMap, worldPosition.xy * (0.045 * detailScale), -flowVelocity * 0.025, simulationTime).xy * 2.0 - 1.0;
+    detail1 = SampleWaterAlongFlow(normalMap, worldPosition.yx * (0.083 * detailScale), -flowVelocity.yx * 0.017, simulationTime).xy * 2.0 - 1.0;
   }
   else
   {
     // A lake or an ocean: one direction of drift everywhere, which can be slid for ever.
     const float2 uv0 = worldPosition.xy * (0.045 * detailScale) + flowVelocity * simulationTime * 0.025 + float2(simulationTime * 0.018, simulationTime * 0.011);
     const float2 uv1 = worldPosition.yx * (0.083 * detailScale) - flowVelocity.yx * simulationTime * 0.017 + float2(-simulationTime * 0.013, simulationTime * 0.021);
-    detail0 = WaterNormalTexture.Sample(LinearSampler, uv0).xy * 2.0 - 1.0;
-    detail1 = WaterNormalTexture.Sample(LinearSampler, uv1).xy * 2.0 - 1.0;
+    detail0 = normalMap.Sample(LinearSampler, uv0).xy * 2.0 - 1.0;
+    detail1 = normalMap.Sample(LinearSampler, uv1).xy * 2.0 - 1.0;
   }
   return (detail0 + detail1 * 0.55) * profile.SurfaceDetailParams.y;
 }
@@ -423,10 +427,10 @@ float3 ApplyWaterNormalDetail(float3 baseNormal, float3 worldPosition, plWaterGp
   float profileBlend, float2 primaryFlow, float2 secondaryFlow)
 {
   const float simulationTime = GET_PUSH_CONSTANT(plWaterDrawConstants, SurfaceParams).x;
-  float2 detail = SampleWaterProfileNormalDetail(profileA, worldPosition, primaryFlow, simulationTime);
+  float2 detail = SampleWaterProfileNormalDetail(WaterNormalTexture, profileA, worldPosition, primaryFlow, simulationTime);
   [branch]
   if (profileBlend > 0.0)
-    detail = lerp(detail, SampleWaterProfileNormalDetail(profileB, worldPosition, secondaryFlow, simulationTime), profileBlend);
+    detail = lerp(detail, SampleWaterProfileNormalDetail(WaterSecondaryNormalTexture, profileB, worldPosition, secondaryFlow, simulationTime), profileBlend);
 
   const float distanceFade = saturate(1.0 - length(GetCameraPosition() - worldPosition) / 900.0);
   // Interaction slope is deliberately absent here: ripples are geometry. Adding it per pixel makes a coarse
@@ -444,22 +448,22 @@ float ProceduralWaterFoamBreakup(float2 position, float scale)
 }
 
 // One profile's foam pattern: where foam is thick and where it is thin.
-float SampleWaterProfileFoamBreakup(plWaterGpuProfile profile, float3 worldPosition, float simulationTime, float2 flowVelocity)
+float SampleWaterProfileFoamBreakup(Texture2D foamMap, plWaterGpuProfile profile, float3 worldPosition, float simulationTime, float2 flowVelocity)
 {
   const float scale = max(abs(profile.FoamMaterialParams.y), 0.001);
   if (profile.SpectrumParams.w > 0.5 && profile.FoamMaterialParams.z > 0.5)
   {
     // A river: foam rides the current, flow mapped like the detail normals.
-    const float foam0 = SampleWaterAlongFlow(WaterFoamTexture, worldPosition.xy * scale, -flowVelocity * scale, simulationTime).r;
-    const float foam1 = SampleWaterAlongFlow(WaterFoamTexture, worldPosition.yx * (scale * 0.61), -flowVelocity.yx * (scale * 0.61), simulationTime).r;
+    const float foam0 = SampleWaterAlongFlow(foamMap, worldPosition.xy * scale, -flowVelocity * scale, simulationTime).r;
+    const float foam1 = SampleWaterAlongFlow(foamMap, worldPosition.yx * (scale * 0.61), -flowVelocity.yx * (scale * 0.61), simulationTime).r;
     return saturate(foam0 * 0.62 + foam1 * 0.38);
   }
 
   const float2 position = worldPosition.xy + flowVelocity * simulationTime + profile.WindAndFlow.xy * simulationTime * 0.15;
   if (profile.FoamMaterialParams.z > 0.5)
   {
-    const float foam0 = WaterFoamTexture.Sample(LinearSampler, position * scale).r;
-    const float foam1 = WaterFoamTexture.Sample(LinearSampler,
+    const float foam0 = foamMap.Sample(LinearSampler, position * scale).r;
+    const float foam1 = foamMap.Sample(LinearSampler,
       position.yx * (scale * 0.61) + float2(simulationTime * 0.013, -simulationTime * 0.009)).r;
     return saturate(foam0 * 0.62 + foam1 * 0.38);
   }
@@ -471,12 +475,12 @@ float SampleWaterFoamBreakup(plWaterGpuProfile profileA, plWaterGpuProfile profi
 {
   // A body's own water and the pure ends of a mix evaluate one profile only.
   if (profileBlend <= 0.0001)
-    return SampleWaterProfileFoamBreakup(profileA, worldPosition, simulationTime, primaryFlow);
+    return SampleWaterProfileFoamBreakup(WaterFoamTexture, profileA, worldPosition, simulationTime, primaryFlow);
   if (profileBlend >= 0.9999)
-    return SampleWaterProfileFoamBreakup(profileB, worldPosition, simulationTime, secondaryFlow);
+    return SampleWaterProfileFoamBreakup(WaterSecondaryFoamTexture, profileB, worldPosition, simulationTime, secondaryFlow);
 
-  return lerp(SampleWaterProfileFoamBreakup(profileA, worldPosition, simulationTime, primaryFlow),
-    SampleWaterProfileFoamBreakup(profileB, worldPosition, simulationTime, secondaryFlow), profileBlend);
+  return lerp(SampleWaterProfileFoamBreakup(WaterFoamTexture, profileA, worldPosition, simulationTime, primaryFlow),
+    SampleWaterProfileFoamBreakup(WaterSecondaryFoamTexture, profileB, worldPosition, simulationTime, secondaryFlow), profileBlend);
 }
 
 // The cutout is evaluated on the UNDISPLACED world position: the boundary is authored in base space and the
@@ -688,11 +692,13 @@ float EvaluateWaterSunShadow(float3 worldPosition, float3 surfaceNormal, float3 
   return shadowTerm;
 }
 
-void ComputeWaterDepths(PS_IN input, uint eyeIndex, out float surfaceLinearDepth, out float opaqueLinearDepth)
+bool ComputeWaterDepths(PS_IN input, uint eyeIndex, out float surfaceLinearDepth, out float opaqueLinearDepth)
 {
   const float opaqueDepth = LoadWaterOpaqueDepth(input.Position.xy, eyeIndex);
   surfaceLinearDepth = LinearizeZBufferDepth(input.Position.z);
   opaqueLinearDepth = LinearizeZBufferDepth(opaqueDepth);
+  // Check the clear value before linearization loses precision at long view distances.
+  return opaqueDepth >= 1.0;
 }
 
 void RejectOccludedWater(PS_IN input, uint eyeIndex, out float surfaceLinearDepth, out float opaqueLinearDepth)
@@ -792,6 +798,7 @@ float4 main(PS_IN input) : SV_Target0
 #endif
   const plWaterGpuProfile profileA = LoadWaterProfile(profileIndexA);
   const plWaterGpuProfile profileB = LoadWaterProfile(profileIndexB);
+  const float geometryBlend = profileBlend;
 
 #if WATER_GEOMETRY_SOURCE == WATER_GEOMETRY_SOURCE_FINITE
   [branch]
@@ -831,11 +838,10 @@ float4 main(PS_IN input) : SV_Target0
   }
 #endif
 
-  // The surface pass depth-tests against the attached opaque depth buffer (hardware early-Z), so no manual
-  // occlusion clip is needed here - the depths are only required for thickness and refraction.
+  // Hardware depth already selected the nearest visible wave. Read the original opaque scene for refraction.
   float surfaceLinearDepth;
   float opaqueLinearDepth;
-  ComputeWaterDepths(input, eyeIndex, surfaceLinearDepth, opaqueLinearDepth);
+  const bool skyBehindWave = ComputeWaterDepths(input, eyeIndex, surfaceLinearDepth, opaqueLinearDepth);
 
   const float2 uv = input.Position.xy * ViewportSize.zw;
 
@@ -850,17 +856,25 @@ float4 main(PS_IN input) : SV_Target0
   // Interaction data is deliberately absent from the pixel stage. Its only visible contribution is the
   // displaced vertex position and coherent vertex normal produced above; no atlas-shaped shading is painted
   // over the resulting geometry.
-  // The waves of the spectrum that the mesh is too coarse for. Two profiles mix as their wave fields do in the
-  // vertex stage: with weights whose squares add up to one.
+  // Use the mesh's unperturbed blend and footprint when subtracting the vertex slopes.
   const uint spectrumLayers = GET_PUSH_CONSTANT(plWaterDrawConstants, PatchParams).y;
-  WaterSpectrumDetail spectrumDetail = EvaluateWaterSpectrumDetail(profileA, input.BaseWorldXY, spectrumLayers);
+#if WATER_GEOMETRY_SOURCE == WATER_GEOMETRY_SOURCE_FINITE
+  const float vertexSpacing = max(GET_PUSH_CONSTANT(plWaterDrawConstants, SurfaceParams).y, 0.01);
+#else
+  const float vertexSpacing = max(input.TexCoord0.x, 0.01);
+#endif
+  WaterSpectrumDetail spectrumDetail = EvaluateWaterSpectrumDetail(profileA, input.BaseWorldXY, spectrumLayers, vertexSpacing);
   [branch]
-  if (profileIndexA != profileIndexB && profileBlend > 0.0)
+  if (profileIndexA != profileIndexB && geometryBlend > 0.0)
   {
-    const WaterSpectrumDetail other = EvaluateWaterSpectrumDetail(profileB, input.BaseWorldXY, spectrumLayers);
-    spectrumDetail.Gradient = spectrumDetail.Gradient * sqrt(1.0 - profileBlend) + other.Gradient * sqrt(profileBlend);
-    spectrumDetail.Variance = lerp(spectrumDetail.Variance, other.Variance, profileBlend);
-    spectrumDetail.Fold = lerp(spectrumDetail.Fold, other.Fold, profileBlend);
+    const WaterSpectrumDetail other = EvaluateWaterSpectrumDetail(profileB, input.BaseWorldXY, spectrumLayers, vertexSpacing);
+    const bool matchedPair = min(profileA.SwellParams.x, profileB.SwellParams.x) > 0.5;
+    const float2 weights = float2(1.0 - geometryBlend, geometryBlend);
+    const float2 waveWeights = matchedPair ? weights : sqrt(weights);
+    spectrumDetail.Gradient = spectrumDetail.Gradient * waveWeights.x + other.Gradient * waveWeights.y;
+    spectrumDetail.Variance = dot(float2(spectrumDetail.Variance, other.Variance), waveWeights * waveWeights);
+    spectrumDetail.Foam = lerp(spectrumDetail.Foam, other.Foam, profileBlend);
+    spectrumDetail.Compression = lerp(spectrumDetail.Compression, other.Compression, profileBlend);
   }
 #if WATER_GEOMETRY_SOURCE == WATER_GEOMETRY_SOURCE_FINITE
   const float pixelWaveAttenuation = saturate(input.TexCoord1.x);
@@ -871,8 +885,25 @@ float4 main(PS_IN input) : SV_Target0
   const float2 vertexGradient = -vertexNormal.xy / max(vertexNormal.z, 0.1);
   const float3 waveNormal = normalize(float3(-(vertexGradient + spectrumDetail.Gradient * pixelWaveAttenuation), 1.0));
 
-  const float3 surfaceNormal = ApplyWaterNormalDetail(
+  float3 surfaceNormal = ApplyWaterNormalDetail(
     waveNormal, input.WorldPosition, profileA, profileB, materialProfileBlend, primaryFlowVelocity, secondaryFlowVelocity);
+#if WATER_GEOMETRY_SOURCE == WATER_GEOMETRY_SOURCE_PROCEDURAL
+  // Long swell pushes even the finest cascade to metre-scale texels. Reuse its
+  // filtered slopes at shorter scales for wind ripples without displacing the mesh.
+  float2 ripple = 0.0;
+  const float shortfall = smoothstep(0.15, 0.85, WaterCascadeLength(profileA.WaveParams.y, 0.0, profileA.SpectrumParams.y)
+    / max(GET_PUSH_CONSTANT(plWaterDrawConstants, SurfaceParams).z, 2.0));
+  if (spectrumLayers > 0u && profileA.SpectrumParams.y > 0.0 && profileA.SwellParams.x > 0.0 && shortfall > 0.0)
+  {
+    const float layer = min(profileA.SpectrumParams.x, 3.0) * max(spectrumLayers / 4u, 1u);
+    const float2 p = input.BaseWorldXY * max(profileA.SurfaceDetailParams.x, 0.05);
+    const float2 travel = profileA.WindAndFlow.xy * GET_PUSH_CONSTANT(plWaterDrawConstants, SurfaceParams).x;
+    ripple = WaterSpectrumSlope.Sample(LinearSampler, float3((p - travel * 0.6) / 42.0, layer)).xy;
+    ripple += WaterSpectrumSlope.Sample(LinearSampler, float3((p.yx - travel.yx) / 16.0, layer)).yx * 0.55;
+    ripple *= shortfall * profileA.SwellParams.w;
+    surfaceNormal = normalize(surfaceNormal - float3(ripple, 0.0) * profileA.SurfaceDetailParams.y);
+  }
+#endif
   const float3 viewDirection = normalize(GetCameraPosition() - input.WorldPosition);
   // The distance from the surface to whatever is behind it, measured along the camera's axis. This is what the depth
   // buffer gives, and it is only used to get at the two measures that mean something to water: how deep the water is
@@ -920,7 +951,10 @@ float4 main(PS_IN input) : SV_Target0
   const float3 cameraForward = normalize(GetCameraDirForwards());
   const float incidentForward = max(dot(incidentDirection, cameraForward), 0.05);
   const float directPathLength = thickness / incidentForward;
-  const float verticalDepth = cameraOnNormalSide ? max(-incidentDirection.z * directPathLength, 0.0) : 0.0;
+  // A crest can rise above the horizon. With sky behind it the ray has no bed,
+  // so a zero or upward viewing angle must not turn the crest into a shoreline.
+  const float bedDepth = skyBehindWave ? thickness : max(-incidentDirection.z * directPathLength, 0.0);
+  const float verticalDepth = cameraOnNormalSide ? bedDepth : 0.0;
 
   const float refractionStrength = clamp(foamParams.w, 0.0, 0.03);
   const float refractionDepthFade = 1.0 - exp(-verticalDepth / max(opticalParams.z * 0.25, 0.01));
@@ -962,7 +996,7 @@ float4 main(PS_IN input) : SV_Target0
   const float waterPathLength = waterDepth / max(abs(refractionDirection.z), 0.5);
 
   // The profile supplies extinction per metre, either shared with the submerged pass or fitted to Shallow Color.
-  const float3 transmittance = exp(-max(absorptionAndRoughness.xyz, 0.0) * waterPathLength);
+  const float3 transmittance = WaterTransmission(absorptionAndRoughness.xyz, waterPathLength);
   const float3 refractedSceneColor = sceneColor * transmittance;
 
   const float f0 = pow((ior - 1.0) / (ior + 1.0), 2.0);
@@ -973,8 +1007,12 @@ float4 main(PS_IN input) : SV_Target0
   const float lapPhase = verticalDepth / max(foamParams.z, 0.01) * 9.0 + lapTime * 0.9 + sin(dot(input.BaseWorldXY, float2(0.37, 0.23))) * 1.3;
   const float lapLines = pow(saturate(sin(lapPhase) * 0.5 + 0.5), 6.0);
   const float shoreFoam = saturate(pow(shoreRamp, 3.0) + lapLines * shoreRamp * 0.6);
-  const float crestFoam = saturate((foamParams.y - surfaceNormal.z) / max(foamParams.y * 0.35, 0.02));
-  const float spectralFoam = saturate(max(input.SpectrumFoam, spectrumDetail.Fold * pixelWaveAttenuation));
+  const float matched = lerp(step(0.5, profileA.SwellParams.x), step(0.5, profileB.SwellParams.x), materialProfileBlend);
+  const float crestSlope = lerp(surfaceNormal.z, waveNormal.z, matched);
+  const float slopeFoam = saturate((foamParams.y - crestSlope) / max(foamParams.y * 0.35, 0.02));
+  const float hasSpectrum = spectrumLayers > 0u ? lerp(step(0.5, profileA.SpectrumParams.y), step(0.5, profileB.SpectrumParams.y), geometryBlend) : 0.0;
+  const float crestFoam = lerp(slopeFoam, spectrumDetail.Compression * pixelWaveAttenuation, matched * hasSpectrum);
+  const float spectralFoam = saturate(max(input.SpectrumFoam, spectrumDetail.Foam * pixelWaveAttenuation));
   // River mouth churn: where the outflowing current and the incoming waves contest each other the water
   // breaks into foam. The strength is precomputed from the two bodies' energies (zero when either side is
   // calm) and the band peaks at the blend front, which the energy balance has already positioned.
@@ -992,6 +1030,27 @@ float4 main(PS_IN input) : SV_Target0
     const float breakup = SampleWaterFoamBreakup(
       profileA, profileB, input.WorldPosition, materialProfileBlend, simulationTime, primaryFlowVelocity, secondaryFlowVelocity);
     baseFoam = unbrokenBaseFoam * smoothstep(0.2, 0.8, breakup);
+#if WATER_GEOMETRY_SOURCE == WATER_GEOMETRY_SOURCE_PROCEDURAL
+    if (matched * hasSpectrum > 0.5)
+    {
+      // Fresh breakers form at compressed peaks. Old foam stretches into thin streaks,
+      // even after the peak is gone. Keep the surface pattern attached to the moving mesh.
+      const float elevation = input.TexCoord0.y / max(profileA.WaveParams.x, 0.01);
+      const float peak = smoothstep(-0.35, 0.65, elevation);
+      const float2 wind = profileA.WindAndFlow.xy;
+      const float2 across = float2(-wind.y, wind.x);
+      const float2 drift = input.BaseWorldXY - wind * simulationTime * 0.3 + ripple * 0.24;
+      const float2 streakUV = float2(dot(drift, wind), dot(drift, across)) * foamMaterialParams.y;
+      const float grain = foamMaterialParams.z > 0.5
+        ? WaterFoamTexture.Sample(LinearSampler, streakUV * float2(0.55, 2.5) + breakup * 0.12).r
+        : ProceduralWaterFoamBreakup(streakUV, 3.0);
+      const float fresh = smoothstep(0.08, 0.72, crestFoam) * peak;
+      const float whitecap = smoothstep(0.2, 0.72, fresh + (breakup - 0.5) * 0.65 + (grain - 0.5) * 0.35);
+      const float filaments = 1.0 - smoothstep(0.015, 0.09, abs(grain + ripple.x * 0.38 - 0.45));
+      const float trail = spectralFoam * (0.12 + 0.55 * filaments) * smoothstep(0.12, 0.52, breakup);
+      baseFoam = max(shoreFoam * smoothstep(0.2, 0.8, breakup), max(whitecap, trail));
+    }
+#endif
   }
   const float foam = saturate(baseFoam * max(foamParams.x, 0.0));
 
@@ -1000,7 +1059,8 @@ float4 main(PS_IN input) : SV_Target0
   // what roughness is: the variance of their slopes is added to the squared GGX alpha.
   const float baseRoughness = saturate(max(absorptionAndRoughness.w, 0.025) + slopeVariance * 0.35);
   const float baseAlpha = baseRoughness * baseRoughness;
-  const float perceptualRoughness = saturate(sqrt(sqrt(baseAlpha * baseAlpha + min(spectrumDetail.Variance * pixelWaveAttenuation, 0.25))));
+  const float varianceFade = pixelWaveAttenuation * lerp(1.0, pixelWaveAttenuation, matched);
+  const float perceptualRoughness = saturate(sqrt(sqrt(baseAlpha * baseAlpha + min(spectrumDetail.Variance * varianceFade, 0.25))));
   plMaterialData materialData = (plMaterialData)0;
   materialData.worldPosition = input.WorldPosition;
   // The engine's lights look their shadows up here. Left at zero, every water pixel took the shadow of the world origin.
@@ -1022,7 +1082,6 @@ float4 main(PS_IN input) : SV_Target0
   plMaterialData directMaterialData = materialData;
   directMaterialData.perceptualRoughness = directPerceptualRoughness;
   directMaterialData.roughness = directPerceptualRoughness * directPerceptualRoughness;
-  const AccumulatedLight engineLighting = CalculateLightingDirectOnly(directMaterialData, clusterData, input.Position.xyw, false);
 
   // The sun on water: its light, and whether it gets here. The engine's shadow map is looked up at the surface's own
   // position, so a cliff, a bridge or a cloud shades the water under it.
@@ -1030,6 +1089,8 @@ float4 main(PS_IN input) : SV_Target0
   const float mainLightLengthSquared = dot(mainLightVector, mainLightVector);
   const float mainLightSignal = dot(max(MainLightColorIntensity.rgb, 0.0), float3(0.2126, 0.7152, 0.0722));
   const float mainLightValid = step(1.0e-6, mainLightLengthSquared) * step(1.0e-6, mainLightSignal);
+  s_WaterHandlesSun = mainLightValid > 0.0;
+  const AccumulatedLight engineLighting = CalculateLightingDirectOnly(directMaterialData, clusterData, input.Position.xyw, false);
   const float3 mainLightDirection = mainLightVector * rsqrt(max(mainLightLengthSquared, 1.0e-6));
   float3 sunShadowCoverage;
   const float sunShadow = mainLightValid > 0.0 ? EvaluateWaterSunShadow(input.WorldPosition, float3(0.0, 0.0, 1.0), input.Position.xyw, sunShadowCoverage) : 1.0;
@@ -1054,13 +1115,23 @@ float4 main(PS_IN input) : SV_Target0
   // It needs the sun behind the wave and a view through the wave's thin top, which the surface normal bends towards.
   const float3 crestLightDirection = normalize(mainLightDirection + normal * 0.35);
   const float crestThrough = pow(saturate(dot(viewDirection, -crestLightDirection)), 4.0);
-  const float crestThin = saturate(1.0 - vertexNormal.z) * 4.0 + saturate(spectrumDetail.Fold);
+  const float crestThin = saturate(1.0 - vertexNormal.z) * 4.0 +
+    lerp(spectrumDetail.Foam, spectrumDetail.Compression * pixelWaveAttenuation, matched);
   const float3 crestScattering = lerp(deepColor.rgb, shallowColor.rgb, 0.6) * sunRadiance * INV_PI * (crestThrough * saturate(crestThin) * (cameraOnNormalSide ? 1.0 : 0.0));
 
-  const float3 transmittedColor = refractedSceneColor + volumeColor * (1.0 - transmittance) + crestScattering;
+  const float2 scatterParams = lerp(profileA.SwellParams.yz, profileB.SwellParams.yz, materialProfileBlend);
+  float3 volumeScattering = volumeColor * (1.0 - transmittance);
+  [branch]
+  if (scatterParams.x > 0.0)
+  {
+    const float3 singleScatter = WaterSingleScattering(absorptionAndRoughness.rgb, waterPathLength, 0.0, waterDepth,
+      mainLightDirection.z, WaterQualityParams.yzw * sunShadow);
+    volumeScattering = lerp(volumeScattering, scatteringAndIor.rgb * singleScatter * scatterParams.y, scatterParams.x);
+  }
+  const float3 transmittedColor = refractedSceneColor + volumeScattering + crestScattering;
   // For the debug views: the water's own colour before light, and with it.
   const float3 authoredTint = lerp(shallowColor.rgb, deepColor.rgb, saturate(1.0 - dot(transmittance, float3(0.333, 0.333, 0.334))));
-  const float3 litTint = volumeColor * (1.0 - transmittance);
+  const float3 litTint = volumeScattering;
 
   const float3 environmentBrdf = EnvironmentBRDF(materialData.specularColor, materialData.roughness, noV);
   // Water selects one indirect reflection source explicitly; clustered lighting above is direct-only.
@@ -1108,14 +1179,16 @@ float4 main(PS_IN input) : SV_Target0
   // sources are selected, never accumulated, so a bright sky cannot be counted by multiple systems.
   const float3 resolvedEnvironmentRadiance = lerp(stableEnvironmentRadiance, ssrRadiance, ssrValidity);
   const float3 resolvedEnvironmentReflection = resolvedEnvironmentRadiance * environmentBrdf;
-  // The sun's reflection. The engine's lights give it too, with contact shadows that were traced for the bed and not
-  // for the surface, so the sun is evaluated here with its own shadow and the larger of the two is taken: both are the
-  // same lobe, and the engine's stays in charge of every other light. Sun Glitter Strength is an artist's dimmer:
-  // 0.5 and above is the sun as it is.
+  // Only the primary sun uses water-specific visibility. Preserve every other light's own shadow.
   const float glitterStrength = saturate(surfaceDetailParams.z * 2.0);
   const AccumulatedLight glitterBrdf = DefaultShading(directMaterialData, mainLightDirection, viewDirection);
   const float3 analyticSunGlitter = sunRadiance * glitterBrdf.specularLight * INV_PI * reflectionStrength;
-  const float3 directReflection = max(engineLighting.specularLight * reflectionStrength * sunShadow, analyticSunGlitter * glitterStrength);
+#if defined(PL_HAS_PRIMARY_SUN_OVERRIDE)
+  const float3 directReflection = engineLighting.specularLight * reflectionStrength + analyticSunGlitter * glitterStrength;
+#else
+  // Older SDKs include the sun in the clustered loop.
+  const float3 directReflection = max(engineLighting.specularLight * reflectionStrength, analyticSunGlitter * glitterStrength);
+#endif
   float3 reflectionLighting = directReflection + resolvedEnvironmentReflection * environmentReflectionWeight;
 
   // When a world has neither a SkyLight nor a reflection probe, the engine reflection result is black.
@@ -1176,6 +1249,15 @@ float4 main(PS_IN input) : SV_Target0
         return float4(perceptualRoughness.xxx, 1.0);
       if (debugMode == 21u)
         return float4(PreExpose(resolvedEnvironmentReflection), 1.0);
+      if (debugMode == 22u || debugMode == 23u)
+        return float4((0.5 + input.SpectrumFoam * 0.25).xxx, 1.0);
+      if (debugMode == 24u)
+        return float4(spectrumDetail.Compression, spectrumDetail.Foam, shoreFoam, 1.0);
+      if (debugMode == 25u)
+        return float4(profileA.SpectrumParams.y > 0.0 ? (profileA.SpectrumParams.x + 1.0) * 0.25 : 0.0,
+          profileA.SpectrumParams.y * 0.25, matched, 1.0);
+      if (debugMode == 26u)
+        return float4(transmittance, 1.0);
       return float4(PreExpose(engineLighting.specularLight), 1.0); // 18: the engine's direct specular
     }
   }
@@ -1209,6 +1291,8 @@ float4 main(PS_IN input) : SV_Target0
   // hard line would show the mesh.
   const float softEdgeDepth = clamp(opticalParams.w * 0.05, 0.01, 0.15);
   const float shoreVisibility = cameraOnNormalSide ? smoothstep(0.0, softEdgeDepth, verticalDepth) : 1.0;
+  if (cameraOnNormalSide)
+    color = ApplyFog(color, input.WorldPosition);
   color = lerp(undistortedSceneColor, color, shoreVisibility);
 
 #if RENDER_PASS == RENDER_PASS_EDITOR

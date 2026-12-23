@@ -22,8 +22,8 @@ void plWaterProfileViewContext::SetQuality(plInt32 iQuality)
   if (!plRenderWorld::TryGetView(m_hView, pView))
     return;
 
-  pView->SetRenderPassProperty("WaterSurfacePass", "Quality", m_iQuality);
-  pView->SetRenderPassProperty("WaterUnderwaterPass", "Quality", m_iQuality);
+  pView->SetRenderPassProperty("WaterSurfacePass", "PreviewQuality", m_iQuality);
+  pView->SetRenderPassProperty("WaterUnderwaterPass", "PreviewQuality", m_iQuality);
 }
 
 plViewHandle plWaterProfileViewContext::CreateView()
@@ -34,7 +34,7 @@ plViewHandle plWaterProfileViewContext::CreateView()
   pView->SetRenderPipelineResource(CreateDefaultRenderPipeline());
   pView->SetWorld(GetDocumentContext()->GetWorld());
   pView->SetCamera(&m_Camera);
-  pView->SetRenderPassProperty("WaterSurfacePass", "Quality", m_iQuality);
-  pView->SetRenderPassProperty("WaterUnderwaterPass", "Quality", m_iQuality);
+  pView->SetRenderPassProperty("WaterSurfacePass", "PreviewQuality", m_iQuality);
+  pView->SetRenderPassProperty("WaterUnderwaterPass", "PreviewQuality", m_iQuality);
   return pView->GetHandle();
 }

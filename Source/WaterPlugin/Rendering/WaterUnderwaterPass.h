@@ -26,6 +26,7 @@ private:
   plRenderPipelineNodeOutputPin m_PinOutput;
 
   plEnum<plWaterQualityTier> m_Quality = plWaterQualityTier::High;
+  plInt32 m_iPreviewQuality = -1; ///< Per-view editor override. Never serialized into a pipeline.
   float m_fDensity = 0.08f;
   float m_fDistortionStrength = 0.003f;
   float m_fCausticIntensity = 0.35f;
