@@ -4,6 +4,7 @@
 #include <Core/World/World.h>
 #include <Foundation/Time/Stopwatch.h>
 #include <WaterPlugin/Rendering/WaterSpectrum.h>
+#include <WaterPlugin/World/WaterQueryPolicy.h>
 #include <WaterPlugin/World/WaterWindWaves.h>
 #include <WaterPlugin/World/WaterWorldModule.h>
 
@@ -114,6 +115,17 @@ namespace
       return m_pModule->RegisterBody(body);
     }
 
+    plWaterBodyId AddFlatSea(plUInt64 uiId, float fHeight, plInt16 iPriority = 0)
+    {
+      PL_LOCK(m_World.GetWriteMarker());
+      plWaterBodyDescriptor sea;
+      sea.m_Type = plWaterBodyType::Ocean;
+      sea.m_uiNetworkId = uiId;
+      sea.m_fBaseHeight = fHeight;
+      sea.m_iPriority = iPriority;
+      return m_pModule->RegisterBody(sea);
+    }
+
     plWaterSurfaceResult Sample(const plVec2& vPosition, plUInt64 uiTick, bool bWindWaves) const
     {
       plWaterSurfaceQuery query;
@@ -211,6 +223,111 @@ PL_CREATE_SIMPLE_TEST(Water, WindWaves)
 
 PL_CREATE_SIMPLE_TEST(Water, Query)
 {
+  PL_TEST_BLOCK(plTestBlock::Enabled, "Resolve a height band against the highest surface in every order")
+  {
+    const plUInt32 orders[][3] = {{1, 2, 3}, {1, 3, 2}, {2, 1, 3}, {2, 3, 1}, {3, 1, 2}, {3, 2, 1}};
+    for (const auto& order : orders)
+    {
+      WaterWorld world;
+      for (plUInt32 id : order)
+        world.AddFlatSea(id, 0.015f * (id - 1));
+      plWaterSurfaceQuery query;
+      query.m_Flags.Remove(plWaterQueryFlags::IncludeWaves);
+      plWaterSurfaceResult result;
+      PL_TEST_BOOL(world.GetModule()->TrySampleSurfaceAtTick(query, 0, result));
+      PL_TEST_INT(result.m_uiNetworkId, 2);
+      world.AddFlatSea(4, -1.0f, 1);
+      PL_TEST_BOOL(world.GetModule()->TrySampleSurfaceAtTick(query, 0, result));
+      PL_TEST_INT(result.m_uiNetworkId, 4);
+    }
+  }
+
+  PL_TEST_BLOCK(plTestBlock::Enabled, "Overlapping junctions choose the closest blend, then the lower other ID")
+  {
+    for (bool reverse : {false, true})
+    {
+      WaterWorld world;
+      const auto primary = world.AddFlatSea(99, 0.0f, 1);
+      const auto b = world.AddFlatSea(5, 0.1f);
+      const auto c = world.AddFlatSea(6, 0.2f);
+      plWaterJunctionDescriptor first, second;
+      first.m_BodyA = primary;
+      first.m_BodyB = b;
+      second.m_BodyA = primary;
+      second.m_BodyB = c;
+      const auto indexA = world.GetModule()->RegisterJunction(reverse ? second : first);
+      const auto indexB = world.GetModule()->RegisterJunction(reverse ? first : second);
+      plWaterSurfaceQuery query;
+      query.m_Flags.Remove(plWaterQueryFlags::IncludeWaves);
+      plWaterSurfaceResult result;
+      PL_TEST_BOOL(world.GetModule()->TrySampleSurfaceAtTick(query, 0, result));
+      PL_TEST_BOOL(result.m_BodyId == primary && result.m_SecondaryBodyId == b);
+      first.m_vCenter.x = 2.0f;
+      PL_TEST_BOOL(world.GetModule()->UpdateJunction(reverse ? indexB : indexA, first));
+      PL_TEST_BOOL(world.GetModule()->TrySampleSurfaceAtTick(query, 0, result));
+      PL_TEST_BOOL(result.m_BodyId == primary && result.m_SecondaryBodyId == c);
+    }
+  }
+
+  PL_TEST_BLOCK(plTestBlock::Enabled, "Junctions retain priority and cannot bypass exclusions at the query position")
+  {
+    WaterWorld world;
+    plWaterJunctionDescriptor join;
+    join.m_BodyA = world.AddFlatSea(11, 0.20f);
+    join.m_BodyB = world.AddFlatSea(22, 0.0f, 1);
+    join.m_vAnchorA = plVec3(10, 0, 0);
+    world.GetModule()->RegisterJunction(join);
+
+    plWaterSurfaceQuery query;
+    query.m_Flags.Remove(plWaterQueryFlags::IncludeWaves);
+    query.m_vPosition.z = 0.15f;
+    plWaterSurfaceResult result;
+    PL_TEST_BOOL(world.GetModule()->TrySampleSurfaceAtTick(query, 0, result));
+    PL_TEST_BOOL(result.m_BodyId == join.m_BodyB && result.m_SecondaryBodyId == join.m_BodyA);
+    PL_TEST_FLOAT(result.m_fDepth, -0.05f, 0.0001f);
+    PL_TEST_BOOL(!result.m_bContained);
+    PL_TEST_FLOAT(result.m_fSubmersion, 0.0f, 0.0001f);
+
+    plWaterExclusionDescriptor exclusion;
+    exclusion.m_TargetBody = join.m_BodyA;
+    exclusion.m_vExtents = plVec3(1.0f);
+    world.GetModule()->RegisterExclusion(exclusion);
+    PL_TEST_BOOL(world.GetModule()->TrySampleSurfaceAtTick(query, 0, result));
+    PL_TEST_BOOL(result.m_BodyId == join.m_BodyB && !result.m_SecondaryBodyId.IsValid());
+    PL_TEST_FLOAT(result.m_fDepth, -0.15f, 0.0001f);
+
+    query.m_Flags.Remove(plWaterQueryFlags::IncludeExclusionVolumes);
+    query.m_vPosition.z = 0.0f;
+    query.m_fMaxVerticalDistance = 0.10f;
+    PL_TEST_BOOL(world.GetModule()->TrySampleSurfaceAtTick(query, 0, result));
+    PL_TEST_BOOL(result.m_BodyId == join.m_BodyB && !result.m_SecondaryBodyId.IsValid());
+    query.m_BodyTypes = plWaterBodyTypeFlags::Lake;
+    PL_TEST_BOOL(!world.GetModule()->TrySampleSurfaceAtTick(query, 0, result));
+  }
+
+#if defined(PL_WATER_QUERY_SUPPORTS_IMMERSION)
+  PL_TEST_BLOCK(plTestBlock::Enabled, "Immersion reaches deep water, protects finite bottoms and keeps the air gap")
+  {
+    WaterWorld world;
+    world.AddFlatSea(1, 0.0f);
+    plWaterSurfaceQuery query;
+    query.m_Flags.Remove(plWaterQueryFlags::IncludeWaves);
+    query.m_vPosition.z = -2.01f;
+    query.m_fMaxVerticalDistance = 2.0f;
+    plWaterSurfaceResult result;
+    PL_TEST_BOOL(!world.GetModule()->TrySampleSurfaceAtTick(query, 0, result));
+    query.m_Flags.Add(plWaterQueryFlags::IncludeSubmerged);
+    PL_TEST_BOOL(world.GetModule()->TrySampleSurfaceAtTick(query, 0, result));
+    PL_TEST_BOOL(result.m_bContained);
+    PL_TEST_BOOL(!plWaterQueryPolicy::SetDepth(query, 2.0f, false, result));
+    query.m_vPosition.z = -2.0f;
+    PL_TEST_BOOL(plWaterQueryPolicy::SetDepth(query, 2.0f, false, result));
+    PL_TEST_FLOAT(result.m_fSubmersion, 1.0f, 0.0001f);
+    query.m_vPosition.z = 2.01f;
+    PL_TEST_BOOL(!world.GetModule()->TrySampleSurfaceAtTick(query, 0, result));
+  }
+#endif
+
   PL_TEST_BLOCK(plTestBlock::Enabled, "With wind waves, a query lands on the surface that High draws")
   {
     struct Sea

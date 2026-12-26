@@ -7,10 +7,12 @@
 #include <Foundation/Containers/HashSet.h>
 #include <Foundation/Containers/HashTable.h>
 #include <Foundation/Containers/Map.h>
+#include <Foundation/Threading/AtomicInteger.h>
 #include <RendererCore/Debug/DebugRenderer.h>
 #include <RendererCore/Meshes/MeshBufferResource.h>
 #include <WaterPlugin/Components/OceanComponent.h>
 #include <WaterPlugin/Rendering/WaterSpectrum.h>
+#include <WaterPlugin/World/WaterQueryPolicy.h>
 #include <WaterPlugin/World/WaterWorldModule.h>
 
 #include <Shaders/Water/WaterProfileData.h>
@@ -143,7 +145,9 @@ namespace
       mesh.SetTriangleIndices(i / 3, indices[i], indices[i + 1], indices[i + 2]);
 
     plStringBuilder resourceName;
-    resourceName.SetFormat("WaterFiniteMesh_{}_{}_{}", uiNetworkId, uiRevision, szSuffix);
+    // Network ID and revision can recur in another world or after a slot is reused while old snapshots are alive.
+    static plAtomicInteger64 s_iNextMesh = 0;
+    resourceName.SetFormat("WaterFiniteMesh_{}_{}_{}_{}", uiNetworkId, uiRevision, szSuffix, s_iNextMesh.Increment());
     return plResourceManager::CreateResource<plMeshBufferResource>(resourceName, std::move(mesh), resourceName);
   }
 
@@ -1323,42 +1327,41 @@ bool plWaterWorldModule::TrySampleSurfaceAtTick(const plWaterSurfaceQuery& query
 {
   PL_LOCK(m_Mutex);
 
-  bool bFound = false;
+  if (!query.m_vPosition.IsValid())
+    return false;
+
   plInt16 iBestPriority = plMath::MinValue<plInt16>();
-  plUInt64 uiBestNetworkId = plMath::MaxValue<plUInt64>();
-  plWaterSurfaceResult best;
+  plHybridArray<plWaterSurfaceResult, 4> candidates;
 
   for (const BodySlot& slot : m_Bodies)
   {
-    if (!slot.m_bInUse || !slot.m_Data.m_bGeometryValid || !IsTypeEnabled(query, slot.m_Data.m_Descriptor.m_Type))
+    const plInt16 iPriority = slot.m_Data.m_Descriptor.m_iPriority;
+    if (iPriority < iBestPriority)
       continue;
 
     plWaterSurfaceResult candidate;
     if (!SampleBody(slot, query, uiSimulationTick, candidate))
       continue;
 
-    const plInt16 iPriority = slot.m_Data.m_Descriptor.m_iPriority;
-    const float fHeightDifference = candidate.m_vSurfacePosition.z - best.m_vSurfacePosition.z;
-    const bool bBetterPriority = !bFound || iPriority > iBestPriority;
-    const bool bSamePriorityHigherSurface = bFound && iPriority == iBestPriority && fHeightDifference > 0.02f;
-    const bool bStableTieBreak = bFound && iPriority == iBestPriority && plMath::Abs(fHeightDifference) <= 0.02f && candidate.m_uiNetworkId < uiBestNetworkId;
-    if (bBetterPriority || bSamePriorityHigherSurface || bStableTieBreak)
+    if (iPriority > iBestPriority)
     {
-      best = candidate;
+      candidates.Clear();
       iBestPriority = iPriority;
-      uiBestNetworkId = candidate.m_uiNetworkId;
-      bFound = true;
     }
+    candidates.PushBack(candidate);
   }
 
-  if (!bFound)
+  const plUInt32 uiWinner = plWaterQueryPolicy::SelectSurface(candidates);
+  if (uiWinner == plInvalidIndex)
     return false;
 
-  best.m_uiNetworkId = ResolveConnectedNetworkId(best.m_BodyId);
-
+  plWaterSurfaceResult best = candidates[uiWinner];
   if (query.m_Flags.IsSet(plWaterQueryFlags::IncludeJunctions))
     ApplyJunctions(query, uiSimulationTick, best);
 
+  best.m_uiNetworkId = ResolveConnectedNetworkId(best.m_BodyId);
+  if (best.m_SecondaryBodyId.IsValid())
+    best.m_uiSecondaryNetworkId = best.m_uiNetworkId;
   out_result = best;
   return true;
 }
@@ -1456,14 +1459,23 @@ bool plWaterWorldModule::RaycastSurface(const plVec3& vStart, const plVec3& vDir
     }
   }
   if (bHit)
+  {
     out_fDistance = fClosest;
+    out_result.m_uiNetworkId = ResolveConnectedNetworkId(out_result.m_BodyId);
+    if (out_result.m_SecondaryBodyId.IsValid())
+      out_result.m_uiSecondaryNetworkId = out_result.m_uiNetworkId;
+  }
   return bHit;
 }
 
 bool plWaterWorldModule::SampleBody(const BodySlot& slot, const plWaterSurfaceQuery& query, plUInt64 uiSimulationTick,
-  plWaterSurfaceResult& out_result) const
+  plWaterSurfaceResult& out_result, float* out_pColumnDepth, bool* out_pOutsideFootprint) const
 {
+  if (out_pOutsideFootprint)
+    *out_pOutsideFootprint = false;
   const plWaterBodyDescriptor& body = slot.m_Data.m_Descriptor;
+  if (!slot.m_bInUse || !slot.m_Data.m_bGeometryValid || !IsTypeEnabled(query, body.m_Type))
+    return false;
   if (query.m_Flags.IsSet(plWaterQueryFlags::IncludeExclusionVolumes) && IsExcluded(slot, query))
     return false;
 
@@ -1479,7 +1491,11 @@ bool plWaterWorldModule::SampleBody(const BodySlot& slot, const plWaterSurfaceQu
       return false;
     const float fBankWidth = location.m_fSignedLateralDistance >= 0.0f ? location.m_fLeftWidth : location.m_fRightWidth;
     if (location.m_fDistanceSquared > plMath::Square(plMath::Max(fBankWidth, 0.01f)))
+    {
+      if (out_pOutsideFootprint)
+        *out_pOutsideFootprint = true;
       return false;
+    }
 
     fSurfaceHeight = location.m_vCenter.z;
     fBodyDepth = plMath::Max(location.m_fDepth, 0.01f);
@@ -1505,7 +1521,11 @@ bool plWaterWorldModule::SampleBody(const BodySlot& slot, const plWaterSurfaceQu
     }
     fSurfaceHeight /= static_cast<float>(body.m_ControlPoints.GetCount());
     if (!plWaterGeometry::IsPointInPolygonXY(polygon, query.m_vPosition.GetAsVec2()))
+    {
+      if (out_pOutsideFootprint)
+        *out_pOutsideFootprint = true;
       return false;
+    }
 
     float fDistanceToShoreSquared = plMath::HighValue<float>();
     for (plUInt32 i = 0; i < polygon.GetCount(); ++i)
@@ -1550,9 +1570,10 @@ bool plWaterWorldModule::SampleBody(const BodySlot& slot, const plWaterSurfaceQu
   }
 
   fSurfaceHeight += fWaveHeight;
-  const float fDepth = fSurfaceHeight - query.m_vPosition.z;
-  if (plMath::Abs(fDepth) > query.m_fMaxVerticalDistance)
-    return false;
+  const bool bOcean = body.m_Type == plWaterBodyType::Ocean;
+  const float fColumnDepth = bOcean ? 100.0f : fBodyDepth;
+  if (out_pColumnDepth)
+    *out_pColumnDepth = fColumnDepth;
 
   out_result = plWaterSurfaceResult();
   out_result.m_BodyId = slot.m_Data.m_BodyId;
@@ -1562,9 +1583,8 @@ bool plWaterWorldModule::SampleBody(const BodySlot& slot, const plWaterSurfaceQu
   out_result.m_vSurfacePosition = plVec3(query.m_vPosition.x, query.m_vPosition.y, fSurfaceHeight);
   out_result.m_vSurfaceNormal = waveNormal;
   out_result.m_vFlowVelocity = flow * slot.m_Data.m_Profile.m_fFlowScale + waveVelocity;
-  out_result.m_fDepth = fDepth;
-  out_result.m_bContained = fDepth >= 0.0f && (body.m_Type == plWaterBodyType::Ocean || fDepth <= fBodyDepth);
-  out_result.m_fSubmersion = plMath::Saturate(fDepth / (body.m_Type == plWaterBodyType::Ocean ? 100.0f : fBodyDepth));
+  if (!plWaterQueryPolicy::SetDepth(query, fColumnDepth, bOcean, out_result))
+    return false;
   out_result.m_fDensity = slot.m_Data.m_Profile.m_fDensity;
   out_result.m_fLinearDrag = slot.m_Data.m_Profile.m_fLinearDrag;
   out_result.m_fAngularDrag = slot.m_Data.m_Profile.m_fAngularDrag;
@@ -1651,92 +1671,105 @@ bool plWaterWorldModule::IsExcluded(const BodySlot& slot, const plWaterSurfaceQu
 
 void plWaterWorldModule::ApplyJunctions(const plWaterSurfaceQuery& query, plUInt64 uiSimulationTick, plWaterSurfaceResult& inout_result) const
 {
+  bool bFound = false;
+  plWaterQueryPolicy::JunctionRank bestRank;
+  plWaterSurfaceResult best;
+
+  // Only a horizontal footprint miss can project to an attachment. An exclusion, invalid body,
+  // type filter, finite bottom or vertical search limit at the query position is final.
+  auto SampleMember = [&](const BodySlot& slot, const plVec3& anchor, plWaterSurfaceResult& result, float& column)
+  {
+    bool bOutside = false;
+    if (SampleBody(slot, query, uiSimulationTick, result, &column, &bOutside))
+      return true;
+    if (!bOutside)
+      return false;
+
+    plWaterSurfaceQuery attachment = query;
+    attachment.m_vPosition.x = anchor.x;
+    attachment.m_vPosition.y = anchor.y;
+    if (!SampleBody(slot, attachment, uiSimulationTick, result, &column))
+      return false;
+    result.m_vSurfacePosition.x = query.m_vPosition.x;
+    result.m_vSurfacePosition.y = query.m_vPosition.y;
+    return true;
+  };
+
   for (const JunctionSlot& junction : m_Junctions)
   {
-    if (!junction.m_bInUse || !junction.m_Data.m_BodyA.IsValid() || !junction.m_Data.m_BodyB.IsValid())
-      continue;
-    if (inout_result.m_BodyId != junction.m_Data.m_BodyA && inout_result.m_BodyId != junction.m_Data.m_BodyB)
+    const auto& desc = junction.m_Data;
+    const bool bPrimaryA = inout_result.m_BodyId == desc.m_BodyA;
+    if (!junction.m_bInUse || (!bPrimaryA && inout_result.m_BodyId != desc.m_BodyB) ||
+        !IsBodyIdValid(desc.m_BodyA) || !IsBodyIdValid(desc.m_BodyB) || desc.m_BodyA == desc.m_BodyB)
       continue;
 
+    const BodySlot& slotA = m_Bodies[desc.m_BodyA.m_uiIndex];
+    const BodySlot& slotB = m_Bodies[desc.m_BodyB.m_uiIndex];
+    const BodySlot& other = bPrimaryA ? slotB : slotA;
+    const plVec2 delta = (query.m_vPosition - desc.m_vCenter).GetAsVec2();
+    const float fBlendDistance = plMath::Max(desc.m_fBlendDistance, 0.01f);
+    const float fRelativeDistance = delta.GetLengthSquared() / plMath::Square(fBlendDistance);
     const float fFlowInfluence = EvaluateJunctionFlowInfluence(junction.m_RenderData, query.m_vPosition.GetAsVec2());
-    auto ApplyFlowField = [&]()
+    const bool bPlumeOnly = fRelativeDistance > 1.0f;
+    if (bPlumeOnly && (inout_result.m_BodyId != junction.m_RenderData.m_SecondaryBody || fFlowInfluence <= 0.0f))
+      continue;
+
+    const plWaterQueryPolicy::JunctionRank rank{bPlumeOnly, bPlumeOnly ? -fFlowInfluence : fRelativeDistance, other.m_Data.m_Descriptor.m_uiNetworkId};
+    if (bFound && !rank.Beats(bestRank))
+      continue;
+
+    plWaterSurfaceResult blend = inout_result;
+    if (bPlumeOnly)
     {
-      if (fFlowInfluence <= 0.0f)
-        return;
+      // A distant plume affects velocity only. Its source still has to be enabled at the original position.
+      if (!other.m_Data.m_bGeometryValid || !IsTypeEnabled(query, other.m_Data.m_Descriptor.m_Type) ||
+          (query.m_Flags.IsSet(plWaterQueryFlags::IncludeExclusionVolumes) && IsExcluded(other, query)))
+        continue;
+    }
+    else
+    {
+      plWaterSurfaceResult a, b;
+      float fColumnA = 0.0f, fColumnB = 0.0f;
+      if (!SampleMember(slotA, desc.m_vAnchorA, a, fColumnA) || !SampleMember(slotB, desc.m_vAnchorB, b, fColumnB) ||
+          plMath::Abs(a.m_vSurfacePosition.z - b.m_vSurfacePosition.z) > desc.m_fHeightTolerance)
+        continue;
+
+      const plVec2 direction = NormalizeOr(desc.m_vBlendDirection.GetAsVec2(), plVec2(1.0f, 0.0f));
+      float t = plMath::Saturate(0.5f + delta.Dot(direction) / (2.0f * fBlendDistance));
+      t = t * t * (3.0f - 2.0f * t);
+
+      // Preserve the body selected by priority and height, even if it was authored as side B.
+      blend.m_SecondaryBodyId = bPrimaryA ? b.m_BodyId : a.m_BodyId;
+      blend.m_fProfileBlend = bPrimaryA ? t : 1.0f - t;
+      blend.m_vSurfacePosition = plMath::Lerp(a.m_vSurfacePosition, b.m_vSurfacePosition, t);
+      blend.m_vSurfaceNormal = plMath::Lerp(a.m_vSurfaceNormal, b.m_vSurfaceNormal, t);
+      blend.m_vSurfaceNormal.NormalizeIfNotZero(plVec3::MakeAxisZ()).IgnoreResult();
+      blend.m_vFlowVelocity = plMath::Lerp(a.m_vFlowVelocity, b.m_vFlowVelocity, t);
+      blend.m_fDensity = plMath::Lerp(a.m_fDensity, b.m_fDensity, t);
+      blend.m_fLinearDrag = plMath::Lerp(a.m_fLinearDrag, b.m_fLinearDrag, t);
+      blend.m_fAngularDrag = plMath::Lerp(a.m_fAngularDrag, b.m_fAngularDrag, t);
+
+      const bool bUnbounded = (a.m_Type == plWaterBodyType::Ocean && t < 1.0f) || (b.m_Type == plWaterBodyType::Ocean && t > 0.0f);
+      if (!plWaterQueryPolicy::SetDepth(query, plMath::Lerp(fColumnA, fColumnB, t), bUnbounded, blend))
+        continue;
+    }
+
+    if (fFlowInfluence > 0.0f)
+    {
       const plVec2 inward = NormalizeOr(junction.m_RenderData.m_vFlowFieldDirection, plVec2(1.0f, 0.0f));
       const plVec2 fieldVelocity = inward * (junction.m_RenderData.m_fFlowFieldSpeed * junction.m_RenderData.m_fFlowFieldDirectionSign);
-      const plVec2 blendedVelocity = inout_result.m_vFlowVelocity.GetAsVec2() * (1.0f - fFlowInfluence) + fieldVelocity * fFlowInfluence;
-      inout_result.m_vFlowVelocity.x = blendedVelocity.x;
-      inout_result.m_vFlowVelocity.y = blendedVelocity.y;
-    };
-
-    const plVec2 delta = (query.m_vPosition - junction.m_Data.m_vCenter).GetAsVec2();
-    const float fBlendDistance = plMath::Max(junction.m_Data.m_fBlendDistance, 0.01f);
-    if (delta.GetLengthSquared() > plMath::Square(fBlendDistance))
-    {
-      // Material/profile blending stays local to the watertight topology bridge, while gameplay queries see
-      // the same longer current plume that is displaced on the receiving lake mesh.
-      if (inout_result.m_BodyId == junction.m_RenderData.m_SecondaryBody && fFlowInfluence > 0.0f)
-      {
-        ApplyFlowField();
-        return;
-      }
-      continue;
+      const plVec2 velocity = blend.m_vFlowVelocity.GetAsVec2() * (1.0f - fFlowInfluence) + fieldVelocity * fFlowInfluence;
+      blend.m_vFlowVelocity.x = velocity.x;
+      blend.m_vFlowVelocity.y = velocity.y;
     }
-    if (!IsBodyIdValid(junction.m_Data.m_BodyA) || !IsBodyIdValid(junction.m_Data.m_BodyB))
-      continue;
 
-    plWaterSurfaceResult a;
-    plWaterSurfaceResult b;
-    bool bHasA = SampleBody(m_Bodies[junction.m_Data.m_BodyA.m_uiIndex], query, uiSimulationTick, a);
-    bool bHasB = SampleBody(m_Bodies[junction.m_Data.m_BodyB.m_uiIndex], query, uiSimulationTick, b);
-
-    if (!bHasA)
-    {
-      plWaterSurfaceQuery attachmentQuery = query;
-      attachmentQuery.m_vPosition.x = junction.m_Data.m_vAnchorA.x;
-      attachmentQuery.m_vPosition.y = junction.m_Data.m_vAnchorA.y;
-      bHasA = SampleBody(m_Bodies[junction.m_Data.m_BodyA.m_uiIndex], attachmentQuery, uiSimulationTick, a);
-      a.m_vSurfacePosition.x = query.m_vPosition.x;
-      a.m_vSurfacePosition.y = query.m_vPosition.y;
-    }
-    if (!bHasB)
-    {
-      plWaterSurfaceQuery attachmentQuery = query;
-      attachmentQuery.m_vPosition.x = junction.m_Data.m_vAnchorB.x;
-      attachmentQuery.m_vPosition.y = junction.m_Data.m_vAnchorB.y;
-      bHasB = SampleBody(m_Bodies[junction.m_Data.m_BodyB.m_uiIndex], attachmentQuery, uiSimulationTick, b);
-      b.m_vSurfacePosition.x = query.m_vPosition.x;
-      b.m_vSurfacePosition.y = query.m_vPosition.y;
-    }
-    if (!bHasA || !bHasB)
-      continue;
-    if (plMath::Abs(a.m_vSurfacePosition.z - b.m_vSurfacePosition.z) > junction.m_Data.m_fHeightTolerance)
-      continue;
-
-    const plVec2 direction = NormalizeOr(junction.m_Data.m_vBlendDirection.GetAsVec2(), plVec2(1.0f, 0.0f));
-    float t = plMath::Saturate(0.5f + delta.Dot(direction) / (2.0f * fBlendDistance));
-    t = t * t * (3.0f - 2.0f * t);
-
-    inout_result = a;
-    inout_result.m_SecondaryBodyId = b.m_BodyId;
-    const plUInt64 uiConnectedNetworkId = ResolveConnectedNetworkId(a.m_BodyId);
-    inout_result.m_uiNetworkId = uiConnectedNetworkId;
-    inout_result.m_uiSecondaryNetworkId = uiConnectedNetworkId;
-    inout_result.m_fProfileBlend = t;
-    inout_result.m_vSurfacePosition = plMath::Lerp(a.m_vSurfacePosition, b.m_vSurfacePosition, t);
-    inout_result.m_vSurfaceNormal = plMath::Lerp(a.m_vSurfaceNormal, b.m_vSurfaceNormal, t);
-    inout_result.m_vSurfaceNormal.NormalizeIfNotZero(plVec3::MakeAxisZ()).IgnoreResult();
-    inout_result.m_vFlowVelocity = plMath::Lerp(a.m_vFlowVelocity, b.m_vFlowVelocity, t);
-    ApplyFlowField();
-    inout_result.m_fDepth = inout_result.m_vSurfacePosition.z - query.m_vPosition.z;
-    inout_result.m_fSubmersion = plMath::Lerp(a.m_fSubmersion, b.m_fSubmersion, t);
-    inout_result.m_fDensity = plMath::Lerp(a.m_fDensity, b.m_fDensity, t);
-    inout_result.m_fLinearDrag = plMath::Lerp(a.m_fLinearDrag, b.m_fLinearDrag, t);
-    inout_result.m_fAngularDrag = plMath::Lerp(a.m_fAngularDrag, b.m_fAngularDrag, t);
-    inout_result.m_bContained = a.m_bContained || b.m_bContained;
-    return;
+    best = blend;
+    bestRank = rank;
+    bFound = true;
   }
+
+  if (bFound)
+    inout_result = best;
 }
 
 plUInt64 plWaterWorldModule::ResolveConnectedNetworkId(plWaterBodyId bodyId) const
@@ -1744,7 +1777,9 @@ plUInt64 plWaterWorldModule::ResolveConnectedNetworkId(plWaterBodyId bodyId) con
   if (!IsBodyIdValid(bodyId))
     return 0;
 
-  plDynamicArray<plUInt8> visited;
+  if (m_Junctions.IsEmpty())
+    return m_Bodies[bodyId.m_uiIndex].m_Data.m_Descriptor.m_uiNetworkId;
+  plHybridArray<plUInt8, 64> visited;
   visited.SetCount(m_Bodies.GetCount(), 0);
   plHybridArray<plWaterBodyId, 16> stack;
   stack.PushBack(bodyId);
