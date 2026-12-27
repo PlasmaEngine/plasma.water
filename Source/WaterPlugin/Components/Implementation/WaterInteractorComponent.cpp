@@ -238,7 +238,12 @@ void plWaterInteractorComponent::UpdateInteraction(plTime deltaTime)
   {
     plWaterSurfaceQuery query;
     query.m_vPosition = position;
+#if defined(PL_WATER_QUERY_SUPPORTS_IMMERSION)
+    query.m_Flags.Add(plWaterQueryFlags::IncludeSubmerged);
+    query.m_fMaxVerticalDistance = m_fRadius;
+#else
     query.m_fMaxVerticalDistance = plMath::Max(m_fRadius * 2.0f, 1.0f);
+#endif
     query.m_BodyTypes.Add(plWaterBodyTypeFlags::Ocean);
     query.m_BodyTypes.Add(plWaterBodyTypeFlags::River);
     query.m_BodyTypes.Add(plWaterBodyTypeFlags::Lake);
@@ -294,7 +299,10 @@ void plWaterInteractorComponent::UpdateInteraction(plTime deltaTime)
     }
 
     const float fSpeed = velocity.GetLength();
-    if (pModule != nullptr && (bEntered || fSpeed >= m_fMinimumSpeed) && m_fStrength > 0.0f)
+    // A dive stays inside the volume. Only a sphere still touching the surface can create surface effects.
+    if (result.m_fDepth > m_fRadius)
+      m_fBowWakeDistance = 0.0f;
+    else if (pModule != nullptr && (bEntered || fSpeed >= m_fMinimumSpeed) && m_fStrength > 0.0f)
     {
       plWaterInteraction interaction;
       interaction.m_Type = m_InteractionType;

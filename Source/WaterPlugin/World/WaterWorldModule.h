@@ -317,7 +317,8 @@ private:
   bool ResolveJoin(const JunctionSlot& junction, plUInt32& out_uiRiver, plUInt32& out_uiReceiver, bool& out_bRiverEnd) const;
   static void ResetJunctionRenderData(JunctionSlot& junction);
   bool IsBodyIdValid(plWaterBodyId bodyId) const;
-  bool SampleBody(const BodySlot& slot, const plWaterSurfaceQuery& query, plUInt64 uiSimulationTick, plWaterSurfaceResult& out_result) const;
+  bool SampleBody(const BodySlot& slot, const plWaterSurfaceQuery& query, plUInt64 uiSimulationTick, plWaterSurfaceResult& out_result,
+    float* out_pColumnDepth = nullptr, bool* out_pOutsideFootprint = nullptr) const;
   bool IsExcluded(const BodySlot& slot, const plWaterSurfaceQuery& query) const;
   void ApplyJunctions(const plWaterSurfaceQuery& query, plUInt64 uiSimulationTick, plWaterSurfaceResult& inout_result) const;
   plUInt64 ResolveConnectedNetworkId(plWaterBodyId bodyId) const;
