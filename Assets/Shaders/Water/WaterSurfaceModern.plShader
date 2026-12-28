@@ -951,9 +951,10 @@ float4 main(PS_IN input) : SV_Target0
   const float3 cameraForward = normalize(GetCameraDirForwards());
   const float incidentForward = max(dot(incidentDirection, cameraForward), 0.05);
   const float directPathLength = thickness / incidentForward;
-  // A crest can rise above the horizon. With sky behind it the ray has no bed,
-  // so a zero or upward viewing angle must not turn the crest into a shoreline.
-  const float bedDepth = skyBehindWave ? thickness : max(-incidentDirection.z * directPathLength, 0.0);
+  // A crest can rise above the horizon, and then the ray never comes down to a bed. With sky behind it there is no
+  // depth to measure at all. With land behind it, the water is taken to deepen a little with the distance to that
+  // land: a zero or upward viewing angle must not turn the crest into a shoreline, through which the land would show.
+  const float bedDepth = skyBehindWave ? thickness : max(-incidentDirection.z, 0.05) * directPathLength;
   const float verticalDepth = cameraOnNormalSide ? bedDepth : 0.0;
 
   const float refractionStrength = clamp(foamParams.w, 0.0, 0.03);
