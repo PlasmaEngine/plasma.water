@@ -813,6 +813,48 @@ void plWaterWorldModule::CopyOceanCutouts(plWaterBodyId oceanId, plDynamicArray<
   }
 }
 
+void plWaterWorldModule::CopyOceanRiverSections(plWaterBodyId oceanId, plDynamicArray<plWaterOceanRiverSection>& out_sections) const
+{
+  PL_LOCK(m_Mutex);
+  out_sections.Clear();
+  if (!IsBodyIdValid(oceanId))
+    return;
+
+  const plWaterBodySnapshot& ocean = m_Bodies[oceanId.m_uiIndex].m_Data;
+  const float fOceanHeight = ocean.m_Descriptor.m_fBaseHeight;
+  // The bed of the terrain is not known here. A river's own depth, twice over, and the ocean's waves are on the safe side of it.
+  const float fHighestOcean = fOceanHeight + plMath::Max(ocean.m_Profile.m_fWaveAmplitude, 0.0f) * 2.0f + 1.0f;
+
+  for (const BodySlot& slot : m_Bodies)
+  {
+    if (!slot.m_bInUse || slot.m_Data.m_Descriptor.m_Type != plWaterBodyType::River || !slot.m_Data.m_bGeometryValid)
+      continue;
+
+    // A river below the ocean's surface is flooded: there the ocean is what is seen.
+    auto isOverOcean = [&](const plWaterRiverSection& section)
+    { return section.m_fHeight >= fOceanHeight - 0.25f; };
+    auto reachesOcean = [&](const plWaterRiverSection& section)
+    { return section.m_fHeight - section.m_fDepth * 2.0f <= fHighestOcean; };
+
+    const plDynamicArray<plWaterRiverSection>& sections = slot.m_RiverSections;
+    bool bOpen = false;
+    for (plUInt32 i = 0; i + 1 < sections.GetCount(); ++i)
+    {
+      if (!isOverOcean(sections[i]) || !isOverOcean(sections[i + 1]) || (!reachesOcean(sections[i]) && !reachesOcean(sections[i + 1])))
+      {
+        bOpen = false;
+        continue;
+      }
+      if (!bOpen)
+        out_sections.PushBack({sections[i].m_vLeft, sections[i].m_vRight, false});
+      else
+        out_sections.PeekBack().m_bLast = false;
+      out_sections.PushBack({sections[i + 1].m_vLeft, sections[i + 1].m_vRight, true});
+      bOpen = true;
+    }
+  }
+}
+
 static void BuildWaterSwell(const plWaterProfileResourceDescriptor& profile, plVec4 (&out_swell)[16], plUInt32 (&out_uiSteps)[16])
 {
   for (plUInt32 i = 0; i < 16; ++i)
@@ -839,7 +881,7 @@ static void FillWaterProfileFields(plWaterGpuProfile& out_entry, const plWaterPr
   // An ocean has no current: its detail and foam drift with the wind only.
   const bool bOcean = type == plWaterBodyType::Ocean;
   out_entry.WindAndFlow = plVec4(vWind.x, vWind.y, bOcean ? 0.0f : fFlowSpeed, bOcean ? 0.0f : profile.m_fFlowScale);
-  out_entry.SpectrumParams = plVec4(0.0f, bSpectrumAllowed ? static_cast<float>(profile.m_uiGpuCascadeCount) : 0.0f, profile.m_fRippleMaxAmplitude, bRiver ? 1.0f : 0.0f);
+  out_entry.SpectrumParams = plVec4(0.0f, bSpectrumAllowed ? static_cast<float>(profile.m_uiGpuCascadeCount) : 0.0f, profile.m_fRippleMaxAmplitude, bRiver ? 1.0f : (bOcean ? -1.0f : 0.0f));
   const plVec3 vExtinction = profile.GetSurfaceExtinction();
   out_entry.AbsorptionAndRoughness = plVec4(vExtinction.x, vExtinction.y, vExtinction.z, profile.m_fRoughness);
   out_entry.ScatteringAndIor = plVec4(profile.m_vScattering.x, profile.m_vScattering.y, profile.m_vScattering.z, profile.m_fIndexOfRefraction);
@@ -1240,6 +1282,7 @@ void plWaterWorldModule::RebuildNetwork(plArrayPtr<const plUInt32> networkBodies
     body.m_uiGeometryRevision = uiRevision;
     body.m_Vertices = part.m_TopologyVertices;
     body.m_Indices = part.m_TopologyIndices;
+    m_Bodies[networkBodies[i]].m_RiverSections = part.m_Sections;
     body.m_FiniteMeshLods = lods;
     body.m_hSurfaceMesh = lods[0].m_hSurfaceMesh;
     body.m_hVolumeMesh = lods[0].m_hVolumeMesh;

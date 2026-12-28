@@ -39,7 +39,19 @@ namespace
     float m_fFromStart = 0.0f;    ///< Rivers: metres along the river from its start. Negative on an apron in front of the start.
     float m_fFromEnd = 0.0f;      ///< Rivers: metres from its end. Negative on an apron behind the end.
     float m_fApronWeight = -1.0f; ///< Apron vertices: share of the ocean's profile. Negative everywhere else.
+    float m_fSide = 0.0f;         ///< Rivers: 0 in the middle of the row, 1 on either bank.
   };
+
+  /// Share of the ocean's profile that a point of a river or its apron has for being close to the side, where the
+  /// open ocean draws next to it. Pure ocean from where the ocean's cutout ends (s_fInsideShare).
+  float OceanShareAtSide(float fSide)
+  {
+    return plMath::SmoothStep(fSide, 0.35f, 0.9f);
+  }
+
+  /// The part of a river's width, and of an apron's, that the ocean leaves out. The rest lies double along the edge,
+  /// so that no gap opens there.
+  constexpr float s_fInsideShare = 0.925f;
 
   struct WorkPart
   {
@@ -252,6 +264,7 @@ namespace
         vertex.m_fDepth = plMath::Max(samples[i].m_fDepth, 0.01f);
         vertex.m_fWaveAttenuation = plMath::SmoothStep(fDistanceToShore, 0.0f, plMath::Max(body.m_Settings.m_fShoreWaveFadeDistance, 0.01f));
         work.m_fFromStart = fDistanceAlongRiver;
+        work.m_fSide = plMath::Abs(t * 2.0f - 1.0f);
       }
     }
 
@@ -530,6 +543,47 @@ namespace
       return uiIndex;
     }
   };
+
+  /// Leaves out every cross-section that lies close enough to the straight line between the ones that stay.
+  void SimplifySections(plArrayPtr<const plWaterRiverSection> sections, plDynamicArray<plWaterRiverSection>& out_sections)
+  {
+    out_sections.Clear();
+    if (sections.GetCount() < 2)
+      return;
+
+    auto isStraight = [&](plUInt32 uiFrom, plUInt32 uiTo)
+    {
+      const plWaterRiverSection& from = sections[uiFrom];
+      const plWaterRiverSection& to = sections[uiTo];
+      const plVec2 vFrom = (from.m_vLeft + from.m_vRight) * 0.5f;
+      const plVec2 vAlong = (to.m_vLeft + to.m_vRight) * 0.5f - vFrom;
+      const float fLengthSquared = plMath::Max(vAlong.GetLengthSquared(), 0.0001f);
+      for (plUInt32 i = uiFrom + 1; i < uiTo; ++i)
+      {
+        const plWaterRiverSection& section = sections[i];
+        // Half of what the cutout keeps away from the banks, so that it stays off them.
+        const float fTolerance = plMath::Max((section.m_vLeft - section.m_vRight).GetLength() * 0.5f * (1.0f - s_fInsideShare) * 0.5f, 0.05f);
+        if (DistanceToSegment(from.m_vLeft, to.m_vLeft, section.m_vLeft) > fTolerance || DistanceToSegment(from.m_vRight, to.m_vRight, section.m_vRight) > fTolerance)
+          return false;
+        const float t = plMath::Saturate(((section.m_vLeft + section.m_vRight) * 0.5f - vFrom).Dot(vAlong) / fLengthSquared);
+        if (plMath::Abs(plMath::Lerp(from.m_fHeight, to.m_fHeight, t) - section.m_fHeight) > 0.1f || plMath::Abs(plMath::Lerp(from.m_fDepth, to.m_fDepth, t) - section.m_fDepth) > 0.25f)
+          return false;
+      }
+      return true;
+    };
+
+    constexpr plUInt32 uiLongestRun = 128;
+    plUInt32 uiKept = 0;
+    out_sections.PushBack(sections[0]);
+    while (uiKept + 1 < sections.GetCount())
+    {
+      plUInt32 uiNext = uiKept + 1;
+      while (uiNext + 1 < sections.GetCount() && uiNext - uiKept < uiLongestRun && isStraight(uiKept, uiNext + 1))
+        ++uiNext;
+      out_sections.PushBack(sections[uiNext]);
+      uiKept = uiNext;
+    }
+  }
 
   void FinishTopology(const WorkPart& work, plWaterNetworkPart& out_part)
   {
@@ -900,6 +954,28 @@ void plWaterNetworkMesher::Build(plArrayPtr<const plWaterNetworkBody> bodies, pl
       }
     }
 
+    {
+      plDynamicArray<plWaterRiverSection> sections;
+      auto addSection = [&](plUInt32 uiLeft, plUInt32 uiRight)
+      {
+        const plWaterGeometryVertex& left = part.m_Vertices[uiLeft].m_Vertex;
+        const plWaterGeometryVertex& right = part.m_Vertices[uiRight].m_Vertex;
+        const plVec2 vCenter = (left.m_vPosition + right.m_vPosition).GetAsVec2() * 0.5f;
+        plWaterRiverSection& section = sections.ExpandAndGetRef();
+        section.m_vLeft = plMath::Lerp(vCenter, left.m_vPosition.GetAsVec2(), s_fInsideShare);
+        section.m_vRight = plMath::Lerp(vCenter, right.m_vPosition.GetAsVec2(), s_fInsideShare);
+        section.m_fHeight = (left.m_vPosition.z + right.m_vPosition.z) * 0.5f;
+        section.m_fDepth = plMath::Max(left.m_fDepth, right.m_fDepth);
+      };
+      if (!chain[0].IsEmpty())
+        addSection(chain[0][0], chain[0].PeekBack());
+      for (plUInt32 uiRow = river.m_uiFirstRow; uiRow <= river.m_uiLastRow; ++uiRow)
+        addSection(river.Index(uiRow, 0), river.Index(uiRow, uiColumns - 1));
+      if (!chain[1].IsEmpty())
+        addSection(chain[1][0], chain[1].PeekBack());
+      SimplifySections(sections, out_mesh.m_Parts[uiBody].m_Sections);
+    }
+
     plHybridArray<plUInt32, 64> row;
     auto collectRow = [&](plUInt32 uiRow)
     {
@@ -937,13 +1013,25 @@ void plWaterNetworkMesher::Build(plArrayPtr<const plWaterNetworkBody> bodies, pl
       // The fan opens to twice the river's width, and by at least a metre a side.
       const float fFlare = plMath::Max((fLeftWidth + fRightWidth) * 0.5f, 1.0f);
       const float fMouthWeight = plMath::Clamp(join.m_fMouthWeight, 0.05f, 0.95f);
-      const float fPureBand = 0.25f; // The last quarter of the apron's length is pure ocean,
-      const float fPureSide = 0.3f;  // and so is the outer 30% of each side.
+      const float fPureBand = 0.25f; // The last quarter of the apron's length is pure ocean, and so is each side.
       const float fEndHeight = river.m_vEndCenter[uiEnd].z;
       const plVec2 vFlow = (uiEnd == 1 ? vOutward : -vOutward) * river.m_fFlowScale[uiEnd];
       // The fan is fully open where the ocean's cutout ends, and straight from there. The cutout widens by the same
       // curve over the same stretch, so it stays inside the fan all the way.
       const float fSpreadEnd = 1.0f - fPureBand * 0.5f;
+
+      // The banks hold the river's waves still, and the open ocean beside the apron moves. The river is let go over the
+      // stretch where its water mixes with the ocean's, so that at its end both move alike.
+      const float fMixLengthRiver = plMath::Clamp(join.m_fMixLengthRiver, 0.01f, plMath::Max(river.m_fLength * 0.45f, 0.01f));
+      for (plUInt32 uiRow = river.m_uiFirstRow; uiRow <= river.m_uiLastRow; ++uiRow)
+      {
+        for (plUInt32 uiColumn = 0; uiColumn < uiColumns; ++uiColumn)
+        {
+          WorkVertex& vertex = part.m_Vertices[river.Index(uiRow, uiColumn)];
+          const float fFree = 1.0f - plMath::SmoothStep(uiEnd == 0 ? vertex.m_fFromStart : vertex.m_fFromEnd, 0.0f, fMixLengthRiver);
+          vertex.m_Vertex.m_fWaveAttenuation = plMath::Lerp(vertex.m_Vertex.m_fWaveAttenuation, 1.0f, fFree);
+        }
+      }
 
       plUInt32 uiPreviousRowStart = plInvalidIndex;
       for (plUInt32 uiApronRow = 1; uiApronRow <= uiApronRows; ++uiApronRow)
@@ -961,7 +1049,6 @@ void plWaterNetworkMesher::Build(plArrayPtr<const plWaterNetworkBody> bodies, pl
         {
           const float t = static_cast<float>(uiColumn) / static_cast<float>(uiColumns - 1);
           const float fSide = plMath::Abs(t * 2.0f - 1.0f); // 0 in the middle, 1 on either edge
-          const float fAcross = plMath::SmoothStep(fSide, 1.0f - fPureSide, 1.0f - fPureSide * 0.5f) * plMath::SmoothStep(u, 0.0f, 0.2f);
           const plVec2 vPosition = vCenter + vLeft * plMath::Lerp(fRowLeft, -fRowRight, t);
 
           WorkVertex work;
@@ -973,11 +1060,11 @@ void plWaterNetworkMesher::Build(plArrayPtr<const plWaterNetworkBody> bodies, pl
           work.m_Vertex.m_vTexCoord = plVec2(uiEnd == 1 ? river.m_fLength + fLength * u : -fLength * u, plMath::Lerp(fRowLeft, -fRowRight, t));
           work.m_Vertex.m_fSignedShoreDistance = plMath::Lerp(fRowLeft, -fRowRight, t);
           // The banks end where the river ends. Past them the water is open and its waves are free.
-          const float fRiverAttenuation = part.m_Vertices[river.Index(uiEndRow, uiColumn)].m_Vertex.m_fWaveAttenuation;
-          work.m_Vertex.m_fWaveAttenuation = plMath::Lerp(fRiverAttenuation, 1.0f, plMath::SmoothStep(u, 0.0f, 0.25f));
+          work.m_Vertex.m_fWaveAttenuation = 1.0f;
           work.m_fFromStart = uiEnd == 0 ? -fLength * u : river.m_fLength + fLength * u;
           work.m_fFromEnd = uiEnd == 1 ? -fLength * u : river.m_fLength + fLength * u;
-          work.m_fApronWeight = plMath::Max(fAlong, fAcross);
+          work.m_fSide = fSide;
+          work.m_fApronWeight = plMath::Max(fAlong, OceanShareAtSide(fSide));
           part.m_Vertices.PushBack(work);
         }
 
@@ -1000,15 +1087,14 @@ void plWaterNetworkMesher::Build(plArrayPtr<const plWaterNetworkBody> bodies, pl
       const plVec2 vMiddleOffset = vLeft * ((fLeftWidth - fRightWidth) * 0.5f);
       const plVec2 vCutStart = river.m_vEndCenter[uiEnd].GetAsVec2() + vMiddleOffset - vOutward * fUpstream;
       const plVec2 vCutEnd = river.m_vEndCenter[uiEnd].GetAsVec2() + vMiddleOffset + vOutward * fCutEnd;
-      const float fInside = 1.0f - fPureSide * 0.25f;
       const float fHalfWidthAtRiver = (fLeftWidth + fRightWidth) * 0.5f;
       result.m_vCutoutCenter = (vCutStart + vCutEnd) * 0.5f;
       result.m_vCutoutDirection = vOutward;
       result.m_fCutoutHalfLength = (fUpstream + fCutEnd) * 0.5f;
       // Up the river the cutout is as wide as the river, a little less. From the river's end it widens as the fan
       // does, by the same share of both widths, so no ocean is left out where the fan does not draw.
-      result.m_fCutoutStartHalfWidth = fHalfWidthAtRiver * fInside;
-      result.m_fCutoutEndHalfWidth = (fHalfWidthAtRiver + fFlare) * fInside;
+      result.m_fCutoutStartHalfWidth = fHalfWidthAtRiver * s_fInsideShare;
+      result.m_fCutoutEndHalfWidth = (fHalfWidthAtRiver + fFlare) * s_fInsideShare;
       result.m_fCutoutHoldFraction = fUpstream / plMath::Max(fUpstream + fCutEnd, 0.0001f);
     }
 
@@ -1035,6 +1121,7 @@ void plWaterNetworkMesher::Build(plArrayPtr<const plWaterNetworkBody> bodies, pl
       struct EndMix
       {
         bool m_bJoined = false;
+        bool m_bOcean = false;
         plUInt8 m_uiReceiver = 0;
         float m_fLength = 0.0f;
         float m_fMouthWeight = 0.5f;
@@ -1048,6 +1135,7 @@ void plWaterNetworkMesher::Build(plArrayPtr<const plWaterNetworkBody> bodies, pl
           continue;
         const plWaterNetworkJoin& join = joins[uiJoin];
         ends[uiEnd].m_bJoined = true;
+        ends[uiEnd].m_bOcean = join.m_uiLake == plInvalidIndex;
         ends[uiEnd].m_uiReceiver = join.m_uiLake != plInvalidIndex ? bodies[join.m_uiLake].m_uiProfileIndex : join.m_uiOceanProfileIndex;
         // Two mouths on one short river share it: neither mix may pass the middle.
         ends[uiEnd].m_fLength = plMath::Clamp(join.m_fMixLengthRiver, 0.01f, plMath::Max(river.m_fLength * 0.45f, 0.01f));
@@ -1060,7 +1148,9 @@ void plWaterNetworkMesher::Build(plArrayPtr<const plWaterNetworkBody> bodies, pl
         if (vertex.m_fApronWeight >= 0.0f)
           return vertex.m_fApronWeight;
         const float fDistance = uiEnd == 0 ? vertex.m_fFromStart : vertex.m_fFromEnd;
-        return ends[uiEnd].m_fMouthWeight * (1.0f - plMath::SmoothStep(fDistance, 0.0f, ends[uiEnd].m_fLength));
+        // At the ocean, the sides of the mouth are the ocean's already, as the sides of the apron are.
+        const float fAtMouth = ends[uiEnd].m_bOcean ? plMath::Max(ends[uiEnd].m_fMouthWeight, OceanShareAtSide(vertex.m_fSide)) : ends[uiEnd].m_fMouthWeight;
+        return fAtMouth * (1.0f - plMath::SmoothStep(fDistance, 0.0f, ends[uiEnd].m_fLength));
       };
 
       for (plUInt32 i = 0; i + 2 < work.m_Indices.GetCount(); i += 3)

@@ -66,6 +66,17 @@ struct PL_WATER_DLL plWaterNetworkJoinResult
   float m_fCutoutHoldFraction = 0.0f; ///< Share of the length, from the start, that keeps the start width.
 };
 
+/// \brief One cross-section of a river's surface.
+struct PL_WATER_DLL plWaterRiverSection
+{
+  PL_DECLARE_POD_TYPE();
+
+  plVec2 m_vLeft;  ///< Just inside the left bank, seen along the flow.
+  plVec2 m_vRight; ///< Just inside the right bank.
+  float m_fHeight; ///< Of the water at rest.
+  float m_fDepth;  ///< How deep the river is below that.
+};
+
 /// \brief The mesh of one body within its network.
 struct PL_WATER_DLL plWaterNetworkPart
 {
@@ -78,6 +89,11 @@ struct PL_WATER_DLL plWaterNetworkPart
   /// The same triangles with one vertex per point. For the underwater volume, for bounds and for tests.
   plDynamicArray<plWaterGeometryVertex> m_TopologyVertices;
   plDynamicArray<plUInt32> m_TopologyIndices;
+
+  /// Rivers: the outline of the surface from start to end, in as few cross-sections as describe it closely. Between
+  /// two neighbours it is straight. An apron is not part of it. An ocean does not draw what lies under a river
+  /// (plWaterWorldModule::CopyOceanRiverSections).
+  plDynamicArray<plWaterRiverSection> m_Sections;
 
   /// Triangles left out because the ribbon folded over itself there (a bend tighter than the river is wide).
   plUInt32 m_uiFoldedTriangles = 0;

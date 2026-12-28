@@ -503,13 +503,34 @@ bool InsideJunctionCutout(float2 baseWorldXY, float4 cutout, float4 dimensions)
   return t >= 0.0 && t <= 1.0 && abs(dot(delta, perpendicular)) <= halfWidth;
 }
 
-// An ocean patch leaves out the inside of a river's apron, which is drawn after it and covers the same water.
+// Between two neighbouring cross-sections, a river is the four-sided field of their bank points.
+bool InsideRiverSections(float2 baseWorldXY)
+{
+  if (RiverSectionParams.x == 0u || any(baseWorldXY < RiverSectionBounds.xy) || any(baseWorldXY > RiverSectionBounds.zw))
+    return false;
+  for (uint i = 0u; i + 1u < min(RiverSectionParams.x, WATER_MAX_RIVER_SECTIONS); ++i)
+  {
+    if ((RiverSectionParams.y & (1u << i)) == 0u)
+      continue;
+    const float4 from = RiverSections[i] - baseWorldXY.xyxy;
+    const float4 to = RiverSections[i + 1u] - baseWorldXY.xyxy;
+    // On the same side of all four edges. A point on an edge belongs to both fields, so no seam is left between them.
+    const float4 side = float4(from.x * from.w - from.y * from.z, from.z * to.w - from.w * to.z, to.z * to.y - to.w * to.x, to.x * from.y - to.y * from.x);
+    if (all(side >= 0.0) || all(side <= 0.0))
+      return true;
+  }
+  return false;
+}
+
+// An ocean patch leaves out the inside of a river's apron, which is drawn after it and covers the same water, and the
+// river itself, through which it would show.
 void RejectJunctionOverlap(float2 baseWorldXY)
 {
   if (GET_PUSH_CONSTANT(plWaterDrawConstants, PatchParams).w != 0u)
     return;
   if (InsideJunctionCutout(baseWorldXY, JunctionCutout0, JunctionCutout1) ||
-      InsideJunctionCutout(baseWorldXY, JunctionCutout2, JunctionCutout3))
+      InsideJunctionCutout(baseWorldXY, JunctionCutout2, JunctionCutout3) ||
+      InsideRiverSections(baseWorldXY))
     discard;
 }
 
@@ -887,23 +908,33 @@ float4 main(PS_IN input) : SV_Target0
 
   float3 surfaceNormal = ApplyWaterNormalDetail(
     waveNormal, input.WorldPosition, profileA, profileB, materialProfileBlend, primaryFlowVelocity, secondaryFlowVelocity);
+  // The open ocean's ripples and breakers. The apron of a river gets them by the ocean's share of its water, so that
+  // it does not end in a line where the ocean's own mesh begins.
 #if WATER_GEOMETRY_SOURCE == WATER_GEOMETRY_SOURCE_PROCEDURAL
+  const plWaterGpuProfile oceanProfile = profileA;
+  const float oceanShare = 1.0;
+  const float waveElevation = input.TexCoord0.y;
+#else
+  const plWaterGpuProfile oceanProfile = profileB;
+  const float oceanShare = profileIndexA != profileIndexB && profileB.SpectrumParams.w < -0.5 ? materialProfileBlend : 0.0;
+  const float waveElevation = input.TexCoord1.y;
+#endif
   // Long swell pushes even the finest cascade to metre-scale texels. Reuse its
   // filtered slopes at shorter scales for wind ripples without displacing the mesh.
   float2 ripple = 0.0;
-  const float shortfall = smoothstep(0.15, 0.85, WaterCascadeLength(profileA.WaveParams.y, 0.0, profileA.SpectrumParams.y)
+  const float shortfall = oceanShare * smoothstep(0.15, 0.85, WaterCascadeLength(oceanProfile.WaveParams.y, 0.0, max(oceanProfile.SpectrumParams.y, 1.0))
     / max(GET_PUSH_CONSTANT(plWaterDrawConstants, SurfaceParams).z, 2.0));
-  if (spectrumLayers > 0u && profileA.SpectrumParams.y > 0.0 && profileA.SwellParams.x > 0.0 && shortfall > 0.0)
+  [branch]
+  if (spectrumLayers > 0u && oceanProfile.SpectrumParams.y > 0.0 && oceanProfile.SwellParams.x > 0.0 && shortfall > 0.0)
   {
-    const float layer = min(profileA.SpectrumParams.x, 3.0) * max(spectrumLayers / 4u, 1u);
-    const float2 p = input.BaseWorldXY * max(profileA.SurfaceDetailParams.x, 0.05);
-    const float2 travel = profileA.WindAndFlow.xy * GET_PUSH_CONSTANT(plWaterDrawConstants, SurfaceParams).x;
+    const float layer = min(oceanProfile.SpectrumParams.x, 3.0) * max(spectrumLayers / 4u, 1u);
+    const float2 p = input.BaseWorldXY * max(oceanProfile.SurfaceDetailParams.x, 0.05);
+    const float2 travel = oceanProfile.WindAndFlow.xy * GET_PUSH_CONSTANT(plWaterDrawConstants, SurfaceParams).x;
     ripple = WaterSpectrumSlope.Sample(LinearSampler, float3((p - travel * 0.6) / 42.0, layer)).xy;
     ripple += WaterSpectrumSlope.Sample(LinearSampler, float3((p.yx - travel.yx) / 16.0, layer)).yx * 0.55;
-    ripple *= shortfall * profileA.SwellParams.w;
-    surfaceNormal = normalize(surfaceNormal - float3(ripple, 0.0) * profileA.SurfaceDetailParams.y);
+    ripple *= shortfall * oceanProfile.SwellParams.w;
+    surfaceNormal = normalize(surfaceNormal - float3(ripple, 0.0) * oceanProfile.SurfaceDetailParams.y);
   }
-#endif
   const float3 viewDirection = normalize(GetCameraPosition() - input.WorldPosition);
   // The distance from the surface to whatever is behind it, measured along the camera's axis. This is what the depth
   // buffer gives, and it is only used to get at the two measures that mean something to water: how deep the water is
@@ -1034,27 +1065,32 @@ float4 main(PS_IN input) : SV_Target0
     const float breakup = SampleWaterFoamBreakup(
       profileA, profileB, input.WorldPosition, materialProfileBlend, simulationTime, primaryFlowVelocity, secondaryFlowVelocity);
     baseFoam = max(max(shoreFoam, breakingFoam), mouthFoam) * smoothstep(0.2, 0.8, breakup);
-#if WATER_GEOMETRY_SOURCE == WATER_GEOMETRY_SOURCE_PROCEDURAL
-    if (matched * hasSpectrum > 0.5)
+    const float oceanFoamShare = oceanShare * step(0.5, oceanProfile.SwellParams.x) * step(0.5, oceanProfile.SpectrumParams.y) * step(1.0, float(spectrumLayers));
+    [branch]
+    if (oceanFoamShare > 0.0)
     {
       // Fresh breakers form at compressed peaks. Old foam stretches into thin streaks,
       // even after the peak is gone. Keep the surface pattern attached to the moving mesh.
-      const float elevation = input.TexCoord0.y / max(profileA.WaveParams.x, 0.01);
+      const float elevation = waveElevation / max(oceanProfile.WaveParams.x, 0.01);
       const float peak = smoothstep(-0.35, 0.65, elevation);
-      const float2 wind = profileA.WindAndFlow.xy;
+      const float2 wind = oceanProfile.WindAndFlow.xy;
       const float2 across = float2(-wind.y, wind.x);
       const float2 drift = input.BaseWorldXY - wind * simulationTime * 0.3 + ripple * 0.24;
-      const float2 streakUV = float2(dot(drift, wind), dot(drift, across)) * foamMaterialParams.y;
-      const float grain = foamMaterialParams.z > 0.5
-        ? WaterFoamTexture.Sample(LinearSampler, streakUV * float2(0.55, 2.5) + breakup * 0.12).r
-        : ProceduralWaterFoamBreakup(streakUV, 3.0);
+      const float2 streakUV = float2(dot(drift, wind), dot(drift, across)) * oceanProfile.FoamMaterialParams.y;
+      const float2 grainUV = streakUV * float2(0.55, 2.5) + breakup * 0.12;
+#if WATER_GEOMETRY_SOURCE == WATER_GEOMETRY_SOURCE_PROCEDURAL
+      const float textureGrain = WaterFoamTexture.Sample(LinearSampler, grainUV).r;
+#else
+      const float textureGrain = WaterSecondaryFoamTexture.Sample(LinearSampler, grainUV).r;
+#endif
+      const float grain = oceanProfile.FoamMaterialParams.z > 0.5 ? textureGrain : ProceduralWaterFoamBreakup(streakUV, 3.0);
       const float fresh = smoothstep(0.08, 0.72, crestFoam) * peak;
       const float whitecap = smoothstep(0.2, 0.72, fresh + (breakup - 0.5) * 0.65 + (grain - 0.5) * 0.35);
       const float filaments = 1.0 - smoothstep(0.015, 0.09, abs(grain + ripple.x * 0.38 - 0.45));
       const float trail = spectralFoam * (0.12 + 0.55 * filaments) * smoothstep(0.12, 0.52, breakup);
-      baseFoam = max(shoreFoam * smoothstep(0.2, 0.8, breakup), max(whitecap, trail));
+      const float mouth = max(shoreFoam, mouthFoam) * smoothstep(0.2, 0.8, breakup);
+      baseFoam = lerp(baseFoam, max(mouth, max(whitecap, trail)), oceanFoamShare);
     }
-#endif
     // Closed and white behind the hull, with more and more holes as it gets older.
     baseFoam = max(baseFoam, 2.0 * wakeFoam * smoothstep(0.7 - 0.7 * wakeFoam, 1.0 - 0.5 * wakeFoam, breakup));
   }
