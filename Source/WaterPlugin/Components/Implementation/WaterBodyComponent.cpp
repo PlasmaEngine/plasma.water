@@ -447,6 +447,9 @@ void plWaterBodyComponent::OnMsgExtractRenderData(plMsgExtractRenderData& msg) c
     // Where a river's apron reaches into this ocean, the apron draws the water and the ocean leaves its inside out.
     plHybridArray<plWaterOceanCutout, 8> cutouts;
     pModule->CopyOceanCutouts(m_BodyId, cutouts);
+    // The same goes for the rivers themselves, as far as they run over this ocean.
+    plHybridArray<plWaterOceanRiverSection, 32> riverSections;
+    pModule->CopyOceanRiverSections(m_BodyId, riverSections);
 
     const float fSnapSize = info.m_fOceanPatchSize;
     const plVec2 snappedCamera(plMath::Floor(cameraPosition.x / fSnapSize) * fSnapSize,
@@ -490,6 +493,7 @@ void plWaterBodyComponent::OnMsgExtractRenderData(plMsgExtractRenderData& msg) c
         if (++uiSlot == PL_ARRAY_SIZE(pRenderData->m_Cutouts))
           break;
       }
+      pRenderData->SetRiverSections(riverSections, patchMin, patchMax, cameraPosition.GetAsVec2());
       msg.AddRenderData(pRenderData, plWaterRenderData::WaterSurface, plRenderData::Caching::Never);
     }
     return;

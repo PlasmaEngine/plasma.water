@@ -12,6 +12,7 @@
 #include <RendererCore/Textures/Texture2DResource.h>
 #include <WaterPlugin/Resources/WaterProfileResource.h>
 #include <WaterPlugin/Utils/WaterGeometry.h>
+#include <WaterPlugin/Utils/WaterNetworkMesher.h>
 #include <WaterPlugin/WaterPluginDLL.h>
 #include <WaterPlugin/World/WaterWindWaves.h>
 
@@ -108,6 +109,16 @@ struct PL_WATER_DLL plWaterOceanCutout
   float m_fStartHalfWidth = 0.0f;
   float m_fEndHalfWidth = 0.0f;
   float m_fHoldFraction = 0.0f;
+};
+
+/// \brief A cross-section of a river that runs over an ocean. The ocean leaves out what lies between it and the next.
+struct PL_WATER_DLL plWaterOceanRiverSection
+{
+  PL_DECLARE_POD_TYPE();
+
+  plVec2 m_vLeft;
+  plVec2 m_vRight;
+  bool m_bLast; ///< The stretch ends here: nothing is left out between this section and the next one in the list.
 };
 
 struct PL_WATER_DLL plWaterJunctionDescriptor
@@ -273,10 +284,15 @@ public:
   /// \brief Ocean joins: the insides of the aprons of the rivers that reach this ocean, for the ocean to leave out.
   void CopyOceanCutouts(plWaterBodyId oceanId, plDynamicArray<plWaterOceanCutout>& out_cutouts) const;
 
+  /// \brief The stretches of all rivers whose bed lies below this ocean's surface, joined to it or not. The ocean is one
+  /// endless surface and would show through the river there, so it leaves them out.
+  void CopyOceanRiverSections(plWaterBodyId oceanId, plDynamicArray<plWaterOceanRiverSection>& out_sections) const;
+
 private:
   struct BodySlot
   {
     plWaterBodySnapshot m_Data;
+    plDynamicArray<plWaterRiverSection> m_RiverSections; ///< The outline of a river's mesh, empty for other bodies.
     plVec4 m_Swell[16];             ///< Relative angle, wave number, phase offset, weight.
     plUInt32 m_uiSwellSteps[16] = {}; ///< Phase steps per tick, see plWaterSpectrum.
     plUInt64 m_uiWindWaveKey = 0;     ///< Zero for a body without a matched wind sea.

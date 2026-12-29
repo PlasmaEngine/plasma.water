@@ -150,7 +150,12 @@ void plWaterRenderer::RenderBatch(const plRenderViewContext& renderViewContext, 
       pRenderData->m_Cutouts[1].m_vDirection.x, pRenderData->m_Cutouts[1].m_vDirection.y);
     junctionConstants->JunctionCutout3 = plVec4(pRenderData->m_Cutouts[1].m_fHalfLength, pRenderData->m_Cutouts[1].m_fStartHalfWidth,
       pRenderData->m_Cutouts[1].m_fEndHalfWidth, pRenderData->m_Cutouts[1].m_fHoldFraction);
-    junctionConstants->MainLightDirection = plVec4(vMainLightDirection.x, vMainLightDirection.y, vMainLightDirection.z, 0.0f);
+    static_assert(plWaterRenderData::MaxRiverSections == WATER_MAX_RIVER_SECTIONS);
+    junctionConstants->RiverSectionParams = plVec4U32(pRenderData->m_uiRiverSectionCount, pRenderData->m_uiRiverSectionMask, 0, 0);
+    junctionConstants->RiverSectionBounds = pRenderData->m_vRiverSectionBounds;
+    for (plUInt32 i = 0; i < pRenderData->m_uiRiverSectionCount; ++i)
+      junctionConstants->RiverSections[i] = pRenderData->m_RiverSections[i];
+    junctionConstants->MainLightDirection =plVec4(vMainLightDirection.x, vMainLightDirection.y, vMainLightDirection.z, 0.0f);
     junctionConstants->MainLightColorIntensity = plVec4(vMainLightColorIntensity.x, vMainLightColorIntensity.y, vMainLightColorIntensity.z, 0.0f);
     junctionConstants->InteractionWindowParams = vInteractionWindowParams;
     const plVec3 scatter = pWaterPass != nullptr ? pWaterPass->GetScatteringLight() : plVec3::MakeZero();

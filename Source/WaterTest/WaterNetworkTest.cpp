@@ -6,6 +6,7 @@
 #include <RendererCore/Pipeline/SortingFunctions.h>
 #include <WaterPlugin/Rendering/WaterRenderData.h>
 #include <WaterPlugin/Utils/WaterNetworkMesher.h>
+#include <WaterPlugin/World/WaterWorldModule.h>
 
 namespace
 {
@@ -214,7 +215,67 @@ PL_CREATE_SIMPLE_TEST(Water, Network)
       PL_TEST_BOOL(result.m_fCutoutHalfLength > 4.0f);
       PL_TEST_BOOL(result.m_vCutoutCenter.x + result.m_fCutoutHalfLength < 52.0f - 1.0f);
       PL_TEST_BOOL(result.m_fCutoutEndHalfWidth >= result.m_fCutoutStartHalfWidth);
+
+      // Beside the river's end the open ocean draws. The sides of the mouth are pure ocean there and move with it.
+      plUInt32 uiSides = 0;
+      for (const plWaterGeometryVertex& vertex : mesh.m_Parts[1].m_Vertices)
+      {
+        if (plMath::Abs(vertex.m_vPosition.x - 40.0f) > 0.01f || plMath::Abs(plMath::Abs(vertex.m_vPosition.y - 10.0f) - 2.0f) > 0.01f)
+          continue;
+        ++uiSides;
+        PL_TEST_BOOL(vertex.m_uiProfileB == 2);
+        PL_TEST_FLOAT(vertex.m_fProfileBlend, 1.0f, 0.001f);
+        PL_TEST_FLOAT(vertex.m_fWaveAttenuation, 1.0f, 0.001f);
+      }
+      PL_TEST_INT(uiSides, 2);
+
+      // The outline of the river runs from the lake's shore to the sea, inside its banks, in a few sections.
+      const plDynamicArray<plWaterRiverSection>& sections = mesh.m_Parts[1].m_Sections;
+      PL_TEST_BOOL_MSG(sections.GetCount() >= 4 && sections.GetCount() <= 16, "%u sections", sections.GetCount());
+      if (sections.GetCount() >= 2)
+      {
+        PL_TEST_FLOAT((sections[0].m_vLeft.x + sections[0].m_vRight.x) * 0.5f, -28.0f, 0.01f);
+        PL_TEST_FLOAT((sections.PeekBack().m_vLeft.x + sections.PeekBack().m_vRight.x) * 0.5f, 40.0f, 0.01f);
+        PL_TEST_FLOAT(sections[0].m_fHeight, 3.0f, 0.01f);
+        PL_TEST_FLOAT(sections.PeekBack().m_fHeight, 0.0f, 0.01f);
+        const float fWidth = (sections.PeekBack().m_vLeft - sections.PeekBack().m_vRight).GetLength();
+        PL_TEST_BOOL(fWidth > 3.5f && fWidth < 4.0f);
+      }
     }
+  }
+
+  PL_TEST_BLOCK(plTestBlock::Enabled, "An ocean patch holds the river stretches that reach into it")
+  {
+    // Two rivers straight along x: 60 stretches of 10 m from x = 0, and one of 50 m far to the north.
+    plDynamicArray<plWaterOceanRiverSection> sections;
+    for (plUInt32 i = 0; i <= 60; ++i)
+      sections.PushBack({plVec2(10.0f * i, 2.0f), plVec2(10.0f * i, -2.0f), i == 60});
+    sections.PushBack({plVec2(0.0f, 502.0f), plVec2(0.0f, 498.0f), false});
+    sections.PushBack({plVec2(50.0f, 502.0f), plVec2(50.0f, 498.0f), true});
+
+    plWaterRenderData patch;
+    patch.SetRiverSections(sections, plVec2(1000.0f, 0.0f), plVec2(1064.0f, 64.0f), plVec2::MakeZero());
+    PL_TEST_INT(patch.m_uiRiverSectionCount, 0);
+    PL_TEST_INT(patch.m_uiRiverSectionMask, 0);
+
+    // x = 12 to 28 touches the stretches 10-20 and 20-30.
+    patch.SetRiverSections(sections, plVec2(12.0f, -8.0f), plVec2(28.0f, 8.0f), plVec2::MakeZero());
+    PL_TEST_INT(patch.m_uiRiverSectionCount, 3);
+    PL_TEST_INT(patch.m_uiRiverSectionMask, 3);
+    PL_TEST_FLOAT(patch.m_RiverSections[0].x, 10.0f, 0.0f);
+    PL_TEST_FLOAT(patch.m_RiverSections[2].x, 30.0f, 0.0f);
+    PL_TEST_FLOAT(patch.m_vRiverSectionBounds.z, 30.0f, 0.0f);
+
+    // Two rivers in one patch: nothing is left out between the end of one and the start of the other.
+    patch.SetRiverSections(sections, plVec2(1.0f, -8.0f), plVec2(9.0f, 600.0f), plVec2::MakeZero());
+    PL_TEST_INT(patch.m_uiRiverSectionCount, 4);
+    PL_TEST_INT(patch.m_uiRiverSectionMask, 1 | 4);
+
+    // More than fit: 31 stretches in a row, the ones around the camera.
+    patch.SetRiverSections(sections, plVec2(-1000.0f), plVec2(1000.0f), plVec2(300.0f, 0.0f));
+    PL_TEST_INT(patch.m_uiRiverSectionCount, plWaterRenderData::MaxRiverSections);
+    PL_TEST_INT(patch.m_uiRiverSectionMask, 0x7FFFFFFF);
+    PL_TEST_BOOL(patch.m_RiverSections[0].x <= 160.0f && patch.m_RiverSections[31].x >= 440.0f);
   }
 
   PL_TEST_BLOCK(plTestBlock::Enabled, "Three rivers into one lake: three mouths, three plumes")

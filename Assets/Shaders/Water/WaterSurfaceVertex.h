@@ -175,7 +175,7 @@ VS_OUT EvaluateWaterSurfaceVertex(float3 baseWorldPosition, float2 uv, float wav
 #if WATER_GEOMETRY_SOURCE == WATER_GEOMETRY_SOURCE_FINITE
   output.Tangent = float3(vertexFlowDirection, 0.0);
   output.BiTangent = float3(-vertexFlowDirection.y, vertexFlowDirection.x, 0.0);
-  output.TexCoord1 = float2(waveAttenuation, 0.0);
+  output.TexCoord1 = float2(waveAttenuation, waveOffset.z); // y: elevation above still water
   output.Color0 = profilePair;
 #endif
 #if WATER_RENDER_PASS == WATER_RENDER_PASS_CAUSTIC_FIELD

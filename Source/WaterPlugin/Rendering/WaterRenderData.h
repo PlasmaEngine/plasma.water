@@ -7,6 +7,8 @@
 #include <RendererCore/Textures/Texture2DResource.h>
 #include <WaterPlugin/WaterPluginDLL.h>
 
+struct plWaterOceanRiverSection;
+
 /// \brief One water draw: an ocean clipmap patch, or the mesh of a river or lake.
 ///
 /// How the water looks is not in here. A draw names its profile by index (m_uiProfileIndex, the body's entry in the
@@ -102,4 +104,16 @@ public:
   plUInt8 m_uiOuterSeamMask = 0;
   /// Draws of a higher layer come after every draw of a lower one, whatever their distance. Ocean 0, rivers and lakes 1.
   plUInt8 m_uiSortLayer = 0;
+
+  /// Ocean patches: what else they leave out, the rivers that run over them. Cross-sections as left bank xy, right
+  /// bank xy. The ground between a section and the next is left out where the bit of the first is set.
+  static constexpr plUInt32 MaxRiverSections = 32;
+  plUInt32 m_uiRiverSectionCount = 0;
+  plUInt32 m_uiRiverSectionMask = 0;
+  plVec4 m_vRiverSectionBounds = plVec4::MakeZero(); ///< min.xy, max.xy
+  plVec4 m_RiverSections[MaxRiverSections];
+
+  /// Takes the stretches of rivers that reach into the patch. When there are more than it can hold, the ones nearest
+  /// to the camera are taken.
+  void SetRiverSections(plArrayPtr<const plWaterOceanRiverSection> sections, const plVec2& vPatchMin, const plVec2& vPatchMax, const plVec2& vCamera);
 };
