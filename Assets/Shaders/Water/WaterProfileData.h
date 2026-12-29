@@ -21,7 +21,7 @@ struct PL_SHADER_STRUCT plWaterGpuProfile
   FLOAT4(DeepColor);
   FLOAT4(OpticalParams);          // x: reflection strength, y: environment reflection weight, z: refraction depth (m), w: shore fade depth (m)
   FLOAT4(FoamParams);             // x: strength, y: crest threshold, z: shore depth (m), w: refraction strength
-  FLOAT4(SurfaceDetailParams);    // x: micro normal scale, y: micro normal strength, z: sun glitter strength, w: refraction edge rejection
+  FLOAT4(SurfaceDetailParams);    // x: micro normal scale, y: micro normal strength, z: sun glitter strength, w: how early refraction is held back towards the edges of the screen
   FLOAT4(FoamMaterialParams);     // x: roughness, y: breakup scale, z: 1 with a foam texture, w: 1 with a normal texture
   FLOAT4(FoamColor);
   FLOAT4(CausticParams);          // x: transmitted strength, y: reflected strength, zw: unused

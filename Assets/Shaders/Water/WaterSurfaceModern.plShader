@@ -991,8 +991,6 @@ float4 main(PS_IN input) : SV_Target0
   const float refractionStrength = clamp(foamParams.w, 0.0, 0.03);
   const float refractionDepthFade = 1.0 - exp(-verticalDepth / max(opticalParams.z * 0.25, 0.01));
   const float refractionGrazingFade = smoothstep(0.03, 0.2, noV);
-  const float edgeDistance = min(min(uv.x, uv.y), min(1.0 - uv.x, 1.0 - uv.y));
-  const float refractionEdgeFade = smoothstep(0.0, lerp(0.002, 0.08, saturate(surfaceDetailParams.w)), edgeDistance);
 
   // Trace the refracted WORLD-SPACE ray to approximately the opaque receiver's view depth, then project it
   // back to screen space. Unlike normal.xy UV offsets this remains correct as the camera rotates and responds
@@ -1005,11 +1003,13 @@ float4 main(PS_IN input) : SV_Target0
   const float refractionAmount = saturate(refractionStrength / 0.03);
   const float transmissionValid = 1.0 - step(0.9999, fresnel);
   const float rayValid = step(1.0e-3, refractedForward);
-  const float2 candidateRefractionUVUnclamped = lerp(uv, physicalRefractionUV,
-    refractionAmount * refractionDepthFade * refractionGrazingFade * refractionEdgeFade);
-  // A ray that leaves the screen takes the bed at the screen's edge. Dropping it instead would show the bed straight
-  // behind the pixel, at another depth, along a hard line.
-  const float2 candidateRefractionUV = clamp(candidateRefractionUVUnclamped, 0.001, 0.999);
+  const float2 refractionShift = clamp((physicalRefractionUV - uv) * (refractionAmount * refractionDepthFade * refractionGrazingFade), -4.0, 4.0);
+  // What lies outside the screen cannot be shown. A ray may go only a part of the way from its pixel to the edge it
+  // heads for, so the bed gets larger towards that edge and no two pixels show the same point of it. Each axis has its
+  // own limit: beside the left edge, the bed still moves down as far as in the middle of the screen.
+  const float2 roomToEdge = lerp(uv, 1.0 - uv, step(0.0, refractionShift));
+  const float2 largestShift = max(roomToEdge * lerp(0.85, 0.5, saturate(surfaceDetailParams.w)), 1.0e-4);
+  const float2 candidateRefractionUV = clamp(uv + refractionShift * largestShift / sqrt(refractionShift * refractionShift + largestShift * largestShift), 0.001, 0.999);
   const float candidateOpaqueDepth = LinearizeZBufferDepth(WaterOpaqueDepth.SampleLevel(PointClampSampler, float3(candidateRefractionUV, eyeIndex), 0).r);
   const float foregroundReject = smoothstep(surfaceLinearDepth + 0.01, surfaceLinearDepth + max(0.1, thickness * 0.08), candidateOpaqueDepth);
   const float refractionValid = projectionValid * rayValid * transmissionValid * foregroundReject;
