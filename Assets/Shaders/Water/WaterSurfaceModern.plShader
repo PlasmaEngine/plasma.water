@@ -309,12 +309,42 @@ static bool s_WaterHandlesSun = false;
 #define PL_MATERIAL_HANDLES_PRIMARY_SUN s_WaterHandlesSun
 #include <Shaders/Common/Lighting.h>
 #include <Shaders/Materials/MaterialGIForwardLighting.h>
+#if defined(PL_HAS_BAKED_LIGHT_VOLUME)
+#  include <Shaders/Pipeline/GI/BakedLightVolume.hlsli>
+#endif
 #include <Shaders/Water/WaterCausticFieldConstants.h>
 #include <Shaders/Water/WaterDrawConstants.h>
 #include <Shaders/Water/WaterJunctionConstants.h>
 #include <Shaders/Water/WaterWaveCommon.h>
 #include <Shaders/Water/WaterProfile.h>
 #include <Shaders/Water/WaterSpectrumShape.h>
+
+// The ambient light around a direction at a point of the water: the light of the scene's bake where there is one, else the sky's.
+float3 WaterSkyAmbient(float3 worldPosition, float3 direction)
+{
+  const float3 skyAmbient = EvaluateAmbientCube(SkyIrradianceTexture, SkyIrradianceIndex, direction).rgb;
+#if defined(PL_HAS_BAKED_LIGHT_VOLUME)
+  return SampleBakedLightOrSky(worldPosition, direction, skyAmbient, skyAmbient, 1.0f);
+#else
+  return skyAmbient;
+#endif
+}
+
+// What the reflection probes and the sky show along the reflection. Where the scene has a bake, the sky only shows as far as it is
+// visible from the water, and baked light takes the place of the rest.
+float3 WaterEnvironmentReflection(plMaterialData matData, float3 viewVector, plPerClusterData clusterData, float3 screenPosition)
+{
+#if defined(PL_HAS_BAKED_LIGHT_VOLUME)
+  [branch] if (BakedLightIsLoaded())
+  {
+    const float4 local = ComputeReflectionLocalProbes(matData.worldPosition, matData.worldNormal, matData.roughness, viewVector, clusterData);
+    const float3 direction = ComputeReflectionDirection(matData.worldNormal, matData.roughness, viewVector);
+    const float3 sky = SampleBakedLightReflection(matData.worldPosition, matData.worldNormal, direction, matData.roughness, ComputeReflectionGlobalProbe(direction, matData.roughness));
+    return local.rgb + sky * (1.0f - local.a);
+  }
+#endif
+  return ComputeReflection(matData, viewVector, clusterData, screenPosition);
+}
 
 Texture2DArray WaterSceneColor BIND_GROUP(BG_RENDER_PASS);
 Texture2DArray WaterOpaqueDepth BIND_GROUP(BG_RENDER_PASS);
@@ -1142,10 +1172,10 @@ float4 main(PS_IN input) : SV_Target0
   // What lights the surface (foam), and what lights the water below it. The water's own colour is light scattered
   // back out of its depth, which does not follow every ripple: it takes the light that falls on the level surface.
   const float noL = saturate(dot(normal, mainLightDirection));
-  const float3 ambientIrradiance = EvaluateAmbientCube(SkyIrradianceTexture, SkyIrradianceIndex, normal).rgb;
+  const float3 ambientIrradiance = WaterSkyAmbient(input.WorldPosition, normal);
   const float3 diffuseIrradiance = sunRadiance * noL * INV_PI + ambientIrradiance;
   const float3 levelNormal = cameraOnNormalSide ? float3(0.0, 0.0, 1.0) : float3(0.0, 0.0, -1.0);
-  const float3 volumeIrradiance = sunRadiance * saturate(mainLightDirection.z) * INV_PI + EvaluateAmbientCube(SkyIrradianceTexture, SkyIrradianceIndex, levelNormal).rgb;
+  const float3 volumeIrradiance = sunRadiance * saturate(mainLightDirection.z) * INV_PI + WaterSkyAmbient(input.WorldPosition, levelNormal);
   const float lightingSignal = dot(volumeIrradiance, float3(0.2126, 0.7152, 0.0722));
   const float missingLighting = 1.0 - smoothstep(0.002, 0.04, lightingSignal);
   // Some valid scenes intentionally have no sun, sky light, or reflection probe. Preserve a restrained amount of
@@ -1196,7 +1226,7 @@ float4 main(PS_IN input) : SV_Target0
     r = normalize(r);
     reflectionMaterialData.worldNormal = normalize(r + viewDirection);
   }
-  const float3 probeRadiance = ComputeReflection(reflectionMaterialData, viewDirection, clusterData, input.Position.xyw);
+  const float3 probeRadiance = WaterEnvironmentReflection(reflectionMaterialData, viewDirection, clusterData, input.Position.xyw);
   // The GI specular texture is resolved for the opaque surface behind each pixel - here the bed, with the bed's normal
   // and roughness - so it is not the water's reflection. The water keeps the probe until GI resolves the surface itself.
   const float3 stableEnvironmentRadiance = probeRadiance;
@@ -1237,7 +1267,7 @@ float4 main(PS_IN input) : SV_Target0
   // When a world has neither a SkyLight nor a reflection probe, the engine reflection result is black.
   // Preserve the physically authored water response by falling back to sky irradiance when available and finally to
   // the profile's own scattering tint when neither SSR nor the engine reflection source provides radiance.
-  const float3 skyIrradiance = EvaluateAmbientCube(SkyIrradianceTexture, SkyIrradianceIndex, reflectionDirection).rgb;
+  const float3 skyIrradiance = WaterSkyAmbient(input.WorldPosition, reflectionDirection);
   const float3 authoredEnvironment = lerp(deepColor.rgb, shallowColor.rgb, saturate(abs(surfaceNormal.z) * 0.75 + 0.25)) * diffuseIrradiance;
   const float skySignal = dot(skyIrradiance, float3(0.2126, 0.7152, 0.0722));
   const float reflectionSignal = dot(resolvedEnvironmentReflection * environmentReflectionWeight, float3(0.2126, 0.7152, 0.0722));
