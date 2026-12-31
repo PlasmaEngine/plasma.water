@@ -203,6 +203,9 @@ void plWaterRenderer::RenderBatch(const plRenderViewContext& renderViewContext, 
       pContext->BindMeshBuffer(pRenderData->m_hFiniteMesh);
     else
       pContext->BindNullMeshBuffer(plGALPrimitiveTopology::Triangles, uiPrimitiveCount);
+
+    // The water binds its shader without a material: let the draw skip while it compiles, as material draws do.
+    plNonMaterialDrawsMaySkipScope skipWhileLoading(pContext);
     pContext->DrawMeshBuffer(uiPrimitiveCount, pRenderData->m_uiFirstPrimitive).IgnoreResult();
   }
 }
